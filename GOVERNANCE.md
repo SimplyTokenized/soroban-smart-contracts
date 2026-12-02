@@ -26,10 +26,11 @@ Powers per contract — the complete privileged-function inventory:
 | Contract | Privileged functions |
 |---|---|
 | Token | `set_minter`, `set_cap`, `set_whitelist`, `set_whitelist_required`, `pause`, `unpause`, `transfer_ownership`, `renounce_ownership`, `upgrade` |
-| Crowdsale | `open_sale`, `support_asset`, `set_asset_rate`, `remove_asset_rate`, `set_asset_oracle`, `set_asset_manual`, `set_whitelist`, `set_whitelist_required`, `set_user_cap`, `update_treasury`, `emergency_reset_sale`, `set_test_mode`*, `pause`, `unpause`, ownership ops, `upgrade` |
+| Crowdsale | `open_sale`, `support_asset`, `set_asset_rate`, `remove_asset_rate`, `set_asset_oracle`, `set_asset_manual`, `set_whitelist`, `set_whitelist_required`, `set_user_cap`, `update_treasury`, `emergency_reset_sale`, `pause`, `unpause`, ownership ops, `upgrade` |
 | Payout | `create_distribution*`, `advance_distribution_state`, `withdraw_unclaimed`, `set_investor_balance(s)`, `take_onchain_snapshot`, `fund_payout_token`, `set_total_distribution_amount`, `compute_payout_amounts`, `set_manual_payout_amounts`, `batch_distribute_automatic`, `batch_mark_payout_as_paid`, `add_to_whitelist`, `remove_from_whitelist`, `update_whitelist_requirement`, `pause`, `unpause`, ownership ops, `upgrade` |
 
-\* `set_test_mode` must be removed from production builds (`SECURITY.md`).
+\* `set_test_mode`/`is_test_mode` were removed from production builds (T1
+remediation); the mainnet upgrade is tracked in `docs/governance-log.md`.
 
 ## 2. Multisig Administration (Stellar-native)
 
@@ -181,7 +182,7 @@ change is needed — written up and linked from `SECURITY.md`'s audit history.
   (`cap_change`, `treasury_updated`, `emergency_sale_reset`, `ownership_transfer*`,
   `paused`/`unpaused`, `distribution_state_advanced`, …) provide the audit trail —
   see each contract doc's Event Index.
-- `set_test_mode` and `set_user_cap` emit no events; they are still caught by the
+- `set_user_cap` emits no event; it is still caught by the
   function-invocation monitors.
 
 ## 8. Governance Documents

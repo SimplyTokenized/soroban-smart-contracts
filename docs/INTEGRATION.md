@@ -40,8 +40,14 @@ event surface for indexers, and common pitfalls.
   `base_token` set to the owner account (`GAB4H32…`) instead of the token
   contract (`CBTA6ERR…`). `base_token` is constructor-set with no setter, so
   `take_onchain_snapshot` / balance-dependent distribution paths will fail.
-  Remediation (redeploy or `upgrade()` with migration) is tracked in
-  `docs/governance-log.md`. Do not create distributions until resolved.
+  Remediation = redeploy with correct `base_token` directly to the payout
+  multisig — see `docs/MULTISIG_MIGRATION.md` §3; update this table's payout
+  row once the new instance is live. Do not create distributions until resolved.
+- **Pending upgrade — crowdsale:** the deployed WASM still contains
+  `set_test_mode`/`is_test_mode`. They are removed in the current source
+  (post-T1 remediation); an owner-signed `upgrade()` is scheduled in
+  `docs/MULTISIG_MIGRATION.md` — record the new wasm hash in this table and
+  `docs/governance-log.md` once it lands.
 - **Verification:** each ID/hash above is the actual on-chain executable — check
   with `stellar contract fetch --id <CONTRACT_ID> --network mainnet` and compare
   `sha256`, or read `get_owner` / `base_token` / `token_contract` views.

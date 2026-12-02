@@ -107,6 +107,30 @@ Freeze the broken instance (owner-gated, deployer still owns it — do this
 stellar contract invoke --id $PAYOUT_OLD --source deployer -- pause --caller $DEPLOYER
 ```
 
+## 3b. Upgrade crowdsale (remove `set_test_mode`)
+
+The deployed crowdsale WASM (`edcb88e4…`) still exposes `set_test_mode`/
+`is_test_mode`. The current source removes them — build, upload, and upgrade
+**while the deployer is still owner** (before the ownership transfer):
+
+```bash
+cd crowdsale && stellar contract build --meta source_repo=github:SimplyTokenized/soroban-smart-contracts
+stellar contract upload --wasm ../target/wasm32v1-none/release/crowdsale.wasm --source deployer
+# → prints new wasm hash → CROWDSALE_WASM_NEW
+# (reference hash from the CI-28 build: 2255dbd3…; record YOUR upload's hash —
+#  it becomes the documented hash in docs/INTEGRATION.md)
+
+stellar contract invoke --id $CROWDSALE --source deployer -- \
+  upgrade --new_wasm_hash <CROWDSALE_WASM_NEW> --operator $DEPLOYER
+
+# Verify: the interface no longer contains test_mode
+stellar contract info interface --id $CROWDSALE | grep -c test_mode   # → 0
+```
+
+> Prefer the release workflow's attested artifact (`.github/workflows/release.yml`,
+> tag `v*`) for the upload — stellar.expert then shows verified source for the
+> upgraded contract.
+
 ## 4. Transfer ownership — token + crowdsale
 
 Two-step OZ `Ownable` transfer per contract. `live_until_ledger` = latest
@@ -161,6 +185,52 @@ stellar contract invoke --id $TOKEN --source-account $T_OWNER --build-only -- \
 
 Crowdsale's minter role stays (required for `buy`). If direct owner minting is
 desired later, `set_minter --account $T_OWNER --enabled true` — deferrable.
+
+## 6b. Demonstrate the payout flow (reviewer evidence)
+
+Prove the redeployed payout works end-to-end with a minimal real distribution.
+Uses `$TOKEN` (TSTSTLR) as the payout asset and one of the known token holders
+(`GBEXKTWQ…`, `GAYSZ4YK…`, `GDWV33BD…`) as investor/funder — the snapshot reads
+their on-chain balance via the now-correct `base_token`. Every owner call is
+multisig-signed exactly as in §5 (build `--build-only` → `tx sign` ×3 →
+`tx send`); funder/investor calls are signed by the respective account.
+
+```bash
+export INVESTOR=GBEXKTWQDMCZFTIMMUT6PCX5JFDTM7VG6IH56TWRY5UVHOVSXYRA4AZD  # holds TSTSTLR
+export L=$(curl -s -X POST $STELLAR_RPC_URL \
+  -d '{"jsonrpc":"2.0","id":1,"method":"getLatestLedger"}' | jq -r .result.sequence)
+export AMT=1000000     # 0.01 TSTSTLR (8 decimals) — trivial demo amount
+
+# Owner ops (P_OWNER multisig, ≥3 sigs each):
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  add_to_whitelist --account $INVESTOR                       # required: whitelist_required=true
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  create_distribution --snapshot_ledger $L --payout_token $TOKEN   # → returns distribution_id (1)
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  take_onchain_snapshot --distribution_id 1 \
+  --investors "[\"$INVESTOR\"]" --methods "[\"Claim\"]"
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  advance_distribution_state --distribution_id 1 --new_state Compute
+
+# Fund — signed by whoever holds the payout token (investor OK):
+stellar contract invoke --id $PAYOUT_NEW --source <investor-identity> -- \
+  fund_payout_token --funder $INVESTOR --distribution_id 1 --amount $AMT --token $TOKEN
+
+# Owner ops:
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  compute_payout_amounts --distribution_id 1 --total_payout_amount $AMT
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  advance_distribution_state --distribution_id 1 --new_state Payout
+
+# Claim — signed by the investor:
+stellar contract invoke --id $PAYOUT_NEW --source <investor-identity> -- \
+  claim_payout --investor $INVESTOR --distribution_id 1
+```
+
+Record the tx hashes in `docs/governance-log.md` — the
+`create_distribution`/`take_onchain_snapshot`/`fund`/`claim` hashes are the
+"fund → claim flow on mainnet" evidence. Optionally
+`advance_distribution_state --new_state Done` to close the distribution.
 
 ## 7. Verify
 

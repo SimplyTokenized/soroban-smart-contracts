@@ -8,24 +8,37 @@ use soroban_sdk::{
     token,
     Address,
     Env,
+    String,
     Symbol,
     contract, contractevent, contractimpl,
 };
 
-fn create_token_contract<'a>(e: &Env, admin: &Address) -> token::Client<'a> {
+fn create_token_contract<'a>(e: &Env, admin: &Address) -> token::StellarAssetClient<'a> {
     let sac = e.register_stellar_asset_contract_v2(admin.clone());
-    token::Client::new(e, &sac.address())
+    token::StellarAssetClient::new(e, &sac.address())
+}
+
+fn create_sale_token<'a>(e: &Env, owner: &Address) -> ::token::TokenContractClient<'a> {
+    let contract_id = e.register(::token::TokenContract, (
+        owner,
+        &i128::MAX,
+        &String::from_str(e, "SaleToken"),
+        &String::from_str(e, "SALE"),
+        &8u32,
+        None::<bool>,
+    ));
+    ::token::TokenContractClient::new(e, &contract_id)
 }
 
 fn create_crowdsale_contract<'a>(
     e: &'a Env,
-    token: &token::Client<'a>,
+    token_addr: &Address,
 ) -> CrowdsaleContractClient<'a> {
     let owner = Address::generate(e);
     let treasury = Address::generate(e);
     let contract_id = e.register(CrowdsaleContract, (
         &owner,
-        &token.address,
+        token_addr,
         &treasury,
         None::<bool>,
     ));
@@ -41,7 +54,7 @@ fn test_initialization() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Verify initial state
     assert_eq!(client.token_contract(), token.address);
@@ -55,7 +68,7 @@ fn test_open_sale() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale parameters
     let start_time = e.ledger().timestamp() + 1000;
@@ -90,8 +103,9 @@ fn test_whitelist_and_buy() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Set up sale
     let start_time = e.ledger().timestamp();
@@ -109,8 +123,6 @@ fn test_whitelist_and_buy() {
     let stablecoin = create_token_contract(&e, &stablecoin_admin);
     client.support_asset(&stablecoin.address, &true);
     
-    // Enable test mode to skip token transfers (Stellar Asset contracts don't support minting in tests)
-    client.set_test_mode(&true);
     
     // Use stablecoin_admin as buyer since they have admin privileges on the Stellar Asset contract
     let buyer = stablecoin_admin.clone();
@@ -121,6 +133,7 @@ fn test_whitelist_and_buy() {
     
     // Buy tokens
     let buy_amount = 50_000000;  // 50 stablecoins
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &buy_amount);
     
     // Verify tokens were allocated
@@ -139,7 +152,7 @@ fn test_buy_before_sale_starts() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale with future start time
     let start_time = e.ledger().timestamp() + 1000;
@@ -166,7 +179,7 @@ fn test_set_and_get_asset_rate() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     // Create a stablecoin
     let stablecoin = create_token_contract(&e, &admin);
@@ -195,7 +208,7 @@ fn test_calculate_tokens() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     // Create a stablecoin
     let stablecoin = create_token_contract(&e, &admin);
@@ -227,8 +240,9 @@ fn test_buy_with_per_asset_rate() {
     e.mock_all_auths();
 
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
 
     // Set up sale with global price (1:1)
     let start_time = e.ledger().timestamp();
@@ -250,8 +264,6 @@ fn test_buy_with_per_asset_rate() {
         &6,
     );
 
-    // Enable test mode to skip token transfers
-    client.set_test_mode(&true);
 
     // Use admin as buyer since they have admin privileges on the stablecoin
     let buyer = admin.clone();
@@ -260,6 +272,7 @@ fn test_buy_with_per_asset_rate() {
 
     // Buy tokens - should use per-asset rate (2:1)
     let buy_amount = 50_000000;  // 50 stablecoins
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &buy_amount);
 
     // Verify tokens were allocated using per-asset rate (should get 100 tokens)
@@ -273,8 +286,9 @@ fn test_buy_fallback_to_global_price() {
     e.mock_all_auths();
 
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
 
     // Set up sale with global price (1:1)
     let start_time = e.ledger().timestamp();
@@ -291,8 +305,6 @@ fn test_buy_fallback_to_global_price() {
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
 
-    // Enable test mode to skip token transfers
-    client.set_test_mode(&true);
 
     // Use admin as buyer since they have admin privileges on the stablecoin
     let buyer = admin.clone();
@@ -301,6 +313,7 @@ fn test_buy_fallback_to_global_price() {
 
     // Buy tokens - should fall back to global price (1:1)
     let buy_amount = 50_000000;  // 50 stablecoins
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &buy_amount);
 
     // Verify tokens were allocated using global price (should get 50 tokens)
@@ -315,7 +328,7 @@ fn test_remove_asset_rate() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     // Create a stablecoin
     let stablecoin = create_token_contract(&e, &admin);
@@ -345,7 +358,7 @@ fn test_set_asset_oracle() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     let stablecoin = create_token_contract(&e, &admin);
     let oracle_address = Address::generate(&e);
@@ -373,7 +386,7 @@ fn test_set_asset_manual() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     let stablecoin = create_token_contract(&e, &admin);
 
@@ -399,7 +412,7 @@ fn test_default_rate_source_is_manual() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     let stablecoin = create_token_contract(&e, &admin);
 
@@ -416,7 +429,7 @@ fn test_set_invalid_asset_rate() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     let stablecoin = create_token_contract(&e, &admin);
 
@@ -436,7 +449,7 @@ fn test_buy_not_whitelisted() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale
     let start_time = e.ledger().timestamp();
@@ -465,7 +478,7 @@ fn test_pause_functionality() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Pause the contract
     client.pause(&admin);
@@ -487,7 +500,7 @@ fn test_set_whitelist_required() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Verify default is false
     assert_eq!(client.is_whitelist_required(), false);
@@ -570,8 +583,9 @@ fn test_buy_without_whitelist_when_disabled() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Set up sale
     let start_time = e.ledger().timestamp();
@@ -592,8 +606,6 @@ fn test_buy_without_whitelist_when_disabled() {
     // Disable whitelist requirement
     client.set_whitelist_required(&false);
     
-    // Enable test mode to skip token transfers
-    client.set_test_mode(&true);
     
     // Use stablecoin_admin as buyer since they have admin privileges on the stablecoin
     let buyer = stablecoin_admin.clone();
@@ -601,6 +613,7 @@ fn test_buy_without_whitelist_when_disabled() {
     
     // Buy tokens - should succeed even though not whitelisted
     let buy_amount = 50_000000;  // 50 stablecoins
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &buy_amount);
     
     // Verify tokens were allocated
@@ -616,7 +629,7 @@ fn test_buy_fails_with_whitelist_enabled() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale
     let start_time = e.ledger().timestamp();
@@ -652,7 +665,7 @@ fn test_oracle_mode_with_fixed_price() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale with fixed price: 2 EUR per NWHSR
     // price_numerator = 1, price_denominator = 2 (1 NWHSR = 2 EUR)
@@ -685,8 +698,6 @@ fn test_oracle_mode_with_fixed_price() {
     // Verify oracle configuration
     assert_eq!(client.get_asset_rate_source(&stablecoin.address), RateSource::Oracle);
     
-    // Enable test mode to skip token transfers
-    client.set_test_mode(&true);
     
     // Use admin as buyer
     let buyer = admin.clone();
@@ -705,8 +716,9 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Set up sale with global price (1:1)
     let start_time = e.ledger().timestamp();
@@ -728,8 +740,6 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
         &6,
     );
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     // Use admin as buyer
     let buyer = admin.clone();
@@ -741,6 +751,7 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
     let calculated = client.calculate_tokens(&stablecoin.address, &payment_amount);
     
     // Buy tokens
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &payment_amount);
     
     // Verify calculate_tokens() matches buy() in Manual mode
@@ -755,7 +766,7 @@ fn test_calculate_tokens_manual_mode_fallback() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Set up sale with global price (1:1)
     let start_time = e.ledger().timestamp();
@@ -817,7 +828,7 @@ fn test_min_tokens_received_rejects_negative() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Attempt to open sale with negative min_tokens_received
     let start_time = e.ledger().timestamp();
@@ -845,7 +856,7 @@ fn test_get_asset_oracle_config_none() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Create asset without oracle configuration
     let stablecoin = create_token_contract(&e, &admin);
@@ -863,7 +874,7 @@ fn test_get_asset_rate_source_manual() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -893,7 +904,7 @@ fn test_version() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Verify contract version
     assert_eq!(client.version(), 1);
@@ -906,7 +917,7 @@ fn test_is_asset_supported() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Create asset
     let stablecoin = create_token_contract(&e, &admin);
@@ -928,7 +939,7 @@ fn test_has_asset_rate() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -962,7 +973,7 @@ fn test_get_sale_config() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -994,7 +1005,7 @@ fn test_user_allocation() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1026,7 +1037,7 @@ fn test_token_contract_address() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Get token contract address
     let token_addr = client.token_contract();
@@ -1042,7 +1053,7 @@ fn test_treasury_address() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Get treasury address
     let treasury = client.treasury();
@@ -1058,7 +1069,7 @@ fn test_update_treasury() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let new_treasury = Address::generate(&e);
     
@@ -1076,7 +1087,7 @@ fn test_is_whitelist_required() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Initially whitelist is not required
     assert!(!client.is_whitelist_required());
@@ -1101,7 +1112,7 @@ fn test_set_user_cap() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1130,7 +1141,7 @@ fn test_set_whitelist() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let buyer = Address::generate(&e);
     
@@ -1150,30 +1161,6 @@ fn test_set_whitelist() {
     assert!(!client.is_whitelisted(&buyer));
 }
 
-#[test]
-fn test_set_test_mode() {
-    let e = Env::default();
-    e.mock_all_auths();
-    
-    let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
-    
-    // Initially test mode is not enabled
-    assert!(!client.is_test_mode());
-    
-    // Enable test mode
-    client.set_test_mode(&true);
-    
-    // Now test mode is enabled
-    assert!(client.is_test_mode());
-    
-    // Disable test mode
-    client.set_test_mode(&false);
-    
-    // No longer in test mode
-    assert!(!client.is_test_mode());
-}
 
 #[test]
 fn test_is_paused() {
@@ -1182,7 +1169,7 @@ fn test_is_paused() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Initially not paused
     assert!(!client.paused());
@@ -1206,8 +1193,9 @@ fn test_total_sold() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Initially total_sold is 0
     assert_eq!(client.total_sold(), 0);
@@ -1228,10 +1216,9 @@ fn test_total_sold() {
     client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
     
-    // In test mode, we can buy without actual token transfer
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     // Verify total_sold increased
@@ -1248,8 +1235,9 @@ fn test_buy_insufficient_payment() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1267,13 +1255,12 @@ fn test_buy_insufficient_payment() {
     client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
     
-    // Enable test mode to avoid token transfer issues
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
     
     // Try to buy with very small amount that results in less than min_tokens_received
     // This should panic with "Below minimum tokens"
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &1);
 }
 
@@ -1284,8 +1271,9 @@ fn test_buy_over_global_cap() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale with small cap
     let start_time = e.ledger().timestamp();
@@ -1303,12 +1291,11 @@ fn test_buy_over_global_cap() {
     client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
     
     // Buy up to the cap
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &50_000000);
     
     // Try to buy more (should panic with "Exceeds global cap")
@@ -1322,8 +1309,9 @@ fn test_open_sale_after_tokens_sold() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1341,9 +1329,8 @@ fn test_open_sale_after_tokens_sold() {
     client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
     
-    // Enable test mode and buy tokens
-    client.set_test_mode(&true);
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     // Try to reopen sale (should panic)
@@ -1362,8 +1349,9 @@ fn test_emergency_reset_sale() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1381,9 +1369,8 @@ fn test_emergency_reset_sale() {
     client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
     
-    // Enable test mode and buy tokens
-    client.set_test_mode(&true);
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     // Verify total_sold increased
@@ -1406,8 +1393,9 @@ fn test_user_cap_enforcement() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1429,10 +1417,9 @@ fn test_user_cap_enforcement() {
     let buyer = Address::generate(&e);
     client.set_user_cap(&buyer, &50_000000);
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     // Buy up to the cap (should panic with "Exceeds user cap")
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &50_000000);
 }
 
@@ -1443,8 +1430,9 @@ fn test_unsupported_asset_buy() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1460,12 +1448,11 @@ fn test_unsupported_asset_buy() {
     // Don't support the asset
     let stablecoin = create_token_contract(&e, &admin);
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
     
     // Try to buy with unsupported asset (should panic with "Asset not supported")
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
 }
 
@@ -1478,7 +1465,7 @@ fn test_whitelist_toggle() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Check initial state
     let initial_required = client.is_whitelist_required();
@@ -1503,7 +1490,7 @@ fn test_multiple_user_allocations() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let user1 = Address::generate(&e);
     let user2 = Address::generate(&e);
@@ -1525,7 +1512,7 @@ fn test_treasury_operations() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Get initial treasury
     let initial_treasury = client.treasury();
@@ -1545,8 +1532,9 @@ fn test_asset_without_rate() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1563,12 +1551,11 @@ fn test_asset_without_rate() {
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
     
     // Try to buy without rate set (should use global price)
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
 }
 
@@ -1581,8 +1568,9 @@ fn test_buy_without_sale_configured() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     // Don't call open_sale - sale is not configured
     let stablecoin_admin = Address::generate(&e);
@@ -1591,12 +1579,11 @@ fn test_buy_without_sale_configured() {
     // Support the asset
     client.support_asset(&stablecoin.address, &true);
     
-    // Enable test mode
-    client.set_test_mode(&true);
     
     let buyer = Address::generate(&e);
     
     // Should panic - sale not configured
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
 }
 
@@ -1607,7 +1594,7 @@ fn test_calculate_tokens_zero_payment() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let stablecoin_admin = Address::generate(&e);
     let stablecoin = create_token_contract(&e, &stablecoin_admin);
@@ -1624,7 +1611,7 @@ fn test_calculate_tokens_negative_payment() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let stablecoin_admin = Address::generate(&e);
     let stablecoin = create_token_contract(&e, &stablecoin_admin);
@@ -1641,7 +1628,7 @@ fn test_calculate_tokens_with_manual_rate_exact_decimals() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale with price
     let start_time = e.ledger().timestamp();
@@ -1667,7 +1654,7 @@ fn test_emergency_reset_sale_verify_state() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1731,7 +1718,7 @@ fn test_oracle_calculate_tokens_success() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     // Open sale
     let start_time = e.ledger().timestamp();
@@ -1758,7 +1745,7 @@ fn test_oracle_calculate_tokens_stale_price() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1790,7 +1777,7 @@ fn test_oracle_calculate_tokens_zero_price() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1819,7 +1806,7 @@ fn test_oracle_calculate_tokens_negative_price() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1848,7 +1835,7 @@ fn test_oracle_calculate_tokens_large_decimals() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1877,7 +1864,7 @@ fn test_oracle_calculate_tokens_no_oracle_address() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1905,7 +1892,7 @@ fn test_oracle_calculate_tokens_high_decimals_token() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1931,8 +1918,9 @@ fn test_oracle_buy_success_with_stellar_asset() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1945,10 +1933,10 @@ fn test_oracle_buy_success_with_stellar_asset() {
     let oracle_addr = create_mock_oracle(&e);
     let asset = Asset::Stellar(stablecoin.address.clone());
     client.set_asset_oracle(&stablecoin.address, &oracle_addr, &asset);
-    client.set_test_mode(&true);
     
     // Buy with oracle path using Stellar asset type
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     assert!(client.total_sold() > 0);
@@ -1960,8 +1948,9 @@ fn test_oracle_buy_success() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -1973,10 +1962,10 @@ fn test_oracle_buy_success() {
     let oracle_addr = create_mock_oracle(&e);
     let asset = Asset::Other(Symbol::new(&e, "USDC"));
     client.set_asset_oracle(&stablecoin.address, &oracle_addr, &asset);
-    client.set_test_mode(&true);
     
     // Buy with oracle path - should succeed
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     // Verify tokens were sold
@@ -1990,7 +1979,7 @@ fn test_oracle_calculate_tokens_custom_decimals() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2019,7 +2008,7 @@ fn test_oracle_calculate_tokens_no_oracle_asset() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2052,8 +2041,9 @@ fn test_oracle_buy_with_manual_rate_fallback() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2071,10 +2061,10 @@ fn test_oracle_buy_with_manual_rate_fallback() {
     // Set manual rate
     client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
-    client.set_test_mode(&true);
     
     // Buy with manual rate (not oracle)
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
     
     assert!(client.total_sold() > 0);
@@ -2087,7 +2077,7 @@ fn test_oracle_calculate_tokens_with_manual_rate() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2111,7 +2101,7 @@ fn test_oracle_calculate_tokens_no_sale_configured() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
@@ -2129,7 +2119,7 @@ fn test_oracle_calculate_tokens_none_price() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2192,7 +2182,7 @@ fn test_calculate_tokens_exact_18_decimals() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2214,7 +2204,7 @@ fn test_calculate_tokens_20_decimals() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2238,7 +2228,7 @@ fn test_calculate_tokens_oracle_no_address() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2262,7 +2252,7 @@ fn test_calculate_tokens_oracle_no_asset_code() {
     
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2287,8 +2277,9 @@ fn test_buy_oracle_no_address() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2299,10 +2290,10 @@ fn test_buy_oracle_no_address() {
     
     // Set Oracle rate source WITHOUT oracle address (impossible state)
     client._test_oracle_rate_only(&stablecoin.address);
-    client.set_test_mode(&true);
     
     // buy() should panic with "Oracle address not configured" (line 501)
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
 }
 
@@ -2313,8 +2304,9 @@ fn test_buy_oracle_no_asset_code() {
     e.mock_all_auths();
     
     let admin = Address::generate(&e);
-    let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let token = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    token.set_minter(&client.address, &true);
     
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;
@@ -2326,10 +2318,10 @@ fn test_buy_oracle_no_asset_code() {
     // Set Oracle rate source + address but NOT asset code (impossible state)
     let oracle_addr = create_mock_oracle(&e);
     client._test_oracle_addr_only(&stablecoin.address, &oracle_addr);
-    client.set_test_mode(&true);
     
     // buy() should panic with "Oracle asset not configured" (line 505)
     let buyer = Address::generate(&e);
+    stablecoin.mint(&buyer, &10_000_000_0000000);
     client.buy(&buyer, &stablecoin.address, &100_0000000);
 }
 
@@ -2342,7 +2334,7 @@ fn test_calculate_tokens_8_and_12_decimals() {
 
     let admin = Address::generate(&e);
     let token = create_token_contract(&e, &admin);
-    let client = create_crowdsale_contract(&e, &token);
+    let client = create_crowdsale_contract(&e, &token.address);
 
     let start_time = e.ledger().timestamp();
     let end_time = start_time + 10000;

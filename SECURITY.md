@@ -84,28 +84,24 @@ Only the latest version of this project receives security updates. Users are str
 
 **Recommendation**: Document emergency use cases and implement governance controls for production.
 
-#### set_test_mode (Crowdsale Contract)
-**Purpose**: Testnet-only function to skip token transfers during testing, allowing faster test execution without actual token movements.
+#### set_test_mode (Crowdsale Contract) — REMOVED
+**Status**: `set_test_mode`/`is_test_mode` and the `test_mode` storage key have
+been removed from the contract (T1 remediation). `buy` always performs the real
+stablecoin transfer and token mint. Tests now exercise the real flow using the
+actual `token` contract with a minter role and minted SAC balances.
 
-**Risks**:
-- If enabled in production, allows bypassing token transfer logic, potentially enabling unauthorized token minting or transfer manipulation
-- Could be used to circumvent token balance checks and transfer validations
-- No compile-time restriction (not gated with #[cfg(test)]), making it accessible in production builds
-
-**Mitigations**:
-- Protected by #[only_owner] attribute, requiring contract owner authorization
-- Warning comments in code indicating production risks
-- Should never be called in production environments
-
-**Mainnet Deployment Plan**: **REMOVE this function before mainnet deployment**. Replace with proper testnet deployment script that uses actual token transfers.
+**Residual risk**: the **currently deployed** mainnet crowdsale
+(`CACJF7MJ…`) still runs the pre-removal WASM — the function exists on-chain
+until the owner-signed `upgrade()` in `docs/MULTISIG_MIGRATION.md` lands. It is
+owner-gated and monitored (`admin_critical` fires on any call).
 
 ### Mainnet Deployment Checklist
 
 Before deploying to mainnet, ensure the following items are completed:
 
-- [ ] **Remove set_test_mode function** from crowdsale contract
-- [ ] **Remove is_test_mode function** from crowdsale contract
-- [ ] **Remove test mode storage key** initialization
+- [x] **Remove set_test_mode function** from crowdsale contract
+- [x] **Remove is_test_mode function** from crowdsale contract
+- [x] **Remove test mode storage key** initialization
 - [ ] **Verify constructor-based initialization** is working correctly
 - [ ] **Verify oracle configuration** is properly set for production
 - [ ] **Verify emergency_reset_sale** has proper governance controls (time-lock or multi-sig)

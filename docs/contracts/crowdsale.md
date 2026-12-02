@@ -23,7 +23,7 @@ Two pricing modes per payment asset:
 
 | Role | Powers |
 |---|---|
-| Owner | `open_sale`, `support_asset`, `set_test_mode`, `set_asset_rate`, `remove_asset_rate`, `set_asset_oracle`, `set_asset_manual`, `set_whitelist`, `set_whitelist_required`, `set_user_cap`, `update_treasury`, `emergency_reset_sale`, `pause`, `unpause`, ownership transfer, `upgrade` |
+| Owner | `open_sale`, `support_asset`, `set_asset_rate`, `remove_asset_rate`, `set_asset_oracle`, `set_asset_manual`, `set_whitelist`, `set_whitelist_required`, `set_user_cap`, `update_treasury`, `emergency_reset_sale`, `pause`, `unpause`, ownership transfer, `upgrade` |
 | Buyer (`buyer.require_auth()`) | `buy` |
 | Crowdsale contract | Must be a **minter on the Token contract** for `buy` to mint |
 | SEP-40 oracle contract | Read-only cross-contract calls (`lastprice`, `decimals`) |
@@ -66,7 +66,7 @@ pub struct PriceData { pub price: i128, pub timestamp: u64 }
 
 Byte-string keys: `token_contract`, `treasury`, `sale_start`, `sale_end`,
 `price_num`, `price_den`, `global_cap`, `total_sold`, `min_tokens`,
-`whitelist_required`, `test_mode`, `contract_version`.
+`whitelist_required`, `contract_version`.
 
 ## Pricing Math
 
@@ -179,23 +179,20 @@ cap (absent = `i128::MAX`, i.e. unlimited).
 **Events:** `(whitelist_updated, buyer)` → `bool` ·
 `(whitelist_required_updated)` → `bool` · `set_user_cap` emits **no event**
 
-#### `update_treasury` / `emergency_reset_sale` / `set_test_mode`
+#### `update_treasury` / `emergency_reset_sale`
 
 ```text
 update_treasury(new_treasury: Address)
 emergency_reset_sale()
-set_test_mode(enabled: Bool)
 ```
 
 - `update_treasury` — redirects future sale proceeds.
 - `emergency_reset_sale` — resets `total_sold` to `0` so `open_sale` can run again.
   **Governance-critical**: can reset sale progress mid-flight; must be wrapped in
   the multisig procedure in `GOVERNANCE.md`. See `SECURITY.md` risk assessment.
-- `set_test_mode` — when `true`, `buy` skips the stablecoin transfer and the token
-  mint. **Testnet only — must be removed before mainnet** (`SECURITY.md` checklist).
 
 **Events:** `(treasury_updated)` → `new_treasury` · `(emergency_sale_reset)` →
-`true` · `set_test_mode` emits **no event** (monitor the function call itself)
+`true`
 
 ### Purchase
 
@@ -231,7 +228,6 @@ token `transfer`/`mint` failures (insufficient balance, crowdsale not a minter, 
 | `user_allocation(buyer: Address) -> I128` | per-user cumulative | |
 | `is_whitelisted(buyer: Address) -> Bool` | | |
 | `is_whitelist_required() -> Bool` | | **Panics if key expired** (fail-closed) |
-| `is_test_mode() -> Bool` | | |
 | `version() -> U32` | `1` | |
 | `is_asset_supported(asset: Address) -> Bool` | | |
 | `get_asset_rate_source(asset) -> RateSource` | `Manual` if unset | |
@@ -271,8 +267,8 @@ migration.
 | `paused` / `unpaused` | `pause`/`unpause` | `()` (OZ) **and** `u64` timestamp (custom) |
 | `ownership_transfer*`, `ownership_renounced` | OZ ownable | see token doc |
 
-**No events:** `set_test_mode`, `set_user_cap` — monitor these via function-call
-matching (see `docs/MONITORING.md`).
+**No events:** `set_user_cap` — monitor it via function-call matching (see
+`docs/MONITORING.md`).
 
 ## Security Considerations
 
@@ -284,7 +280,9 @@ matching (see `docs/MONITORING.md`).
 - **`emergency_reset_sale`** can zero `total_sold`, enabling re-running a sale after
   tokens were sold. Owner-only today; recommended multisig + documented justification
   before mainnet (`SECURITY.md`, `GOVERNANCE.md`).
-- **`set_test_mode`** skips real transfers — production builds must remove it.
+- **`set_test_mode`/`is_test_mode` removed** (T1 remediation): `buy` always
+  performs the real stablecoin transfer and token mint; earlier revisions had a
+  test-only bypass. Verify the deployed WASM spec no longer exposes them.
 - **No refunds/withdrawals** for buyers exist; funds go straight to treasury.
 
 ## Test-Only Surface

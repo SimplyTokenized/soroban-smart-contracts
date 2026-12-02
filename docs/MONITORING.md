@@ -72,7 +72,7 @@ Severity levels: **P1** page immediately · **P2** investigate within hours ·
 | admin_critical | `renounce_ownership()` / `accept_ownership()` / `transfer_ownership(…)` | P1 | Governance change in flight — confirm it matches a signed multisig proposal |
 | admin_critical | `pause(…)` on any contract | P1 | Someone invoked the circuit breaker — start incident response |
 | admin_critical | `emergency_reset_sale(…)` | P1 | Sale progress zeroed — must have approved governance record |
-| admin_critical | `set_test_mode(…)` on **mainnet** | P1 | Must never fire on mainnet; treat as critical misconfiguration |
+| admin_critical | `set_test_mode(…)` on **mainnet** | P1 | Removed in the post-upgrade spec; any fire before the crowdsale upgrade = critical misconfiguration |
 | admin_critical | `update_treasury(…)` / `unpause(…)` | P2 | Verify destination address / incident resolution |
 | token_ops | `set_cap(…)`, `set_minter(…)` | P2 | Supply-policy change — verify against governance record |
 | token_ops | `mint(…)` | P2 | Track issuance vs cap; unexpected caller = minter key leak |
@@ -111,8 +111,7 @@ but every operation that emits an event is also a public function call, which is
 matched reliably and decoded by name/args via the on-chain spec. Event-only
 changes would be missed; none exist (every state change goes through a function).
 
-`set_test_mode` and `set_user_cap` emit **no** events at all — function matching
-covers them.
+`set_user_cap` emits **no** event at all — function matching covers it.
 
 ### Verified on testnet (E2E)
 

@@ -36,8 +36,9 @@ is published.
 
 From `SECURITY.md` — verify before deploying:
 
-- [ ] `set_test_mode` / `is_test_mode` removed from crowdsale (or confirmed absent
-      from the release WASM)
+- [ ] `set_test_mode` / `is_test_mode` confirmed absent from the release WASM
+      (`stellar contract info interface --wasm <file>` — removed in the
+      T1-remediation source)
 - [ ] `cargo test` passes; coverage target met
 - [ ] Owner accounts are **multisig Stellar accounts** (see `GOVERNANCE.md`) —
       never a hot key

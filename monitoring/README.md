@@ -106,7 +106,7 @@ uptime from the status page/API (`GET /api/v1/endpoints/{key}/statuses`) — see
   not contract events — our contracts publish events without declaring
   `contractevent` types, so event-signature matching can't be used. Every state
   change is reachable through a function call, so coverage is complete —
-  including `set_test_mode`/`set_user_cap`, which emit no events at all.
+  including `set_user_cap`, which emits no event at all.
 - **Transaction-status-only conditions are network-wide.** A monitor with
   `match_conditions.transactions` but no `functions`/`events` ignores its
   `addresses` list and matches *every* tx of that status in processed ledgers.

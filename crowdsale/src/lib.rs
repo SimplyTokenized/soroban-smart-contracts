@@ -24,7 +24,6 @@ const GLOBAL_CAP_KEY: &str = "global_cap";
 const TOTAL_SOLD_KEY: &str = "total_sold";
 const MIN_TOKENS_KEY: &str = "min_tokens";
 const WHITELIST_REQUIRED_KEY: &str = "whitelist_required";
-const TEST_MODE_KEY: &str = "test_mode";
 const CONTRACT_VERSION_KEY: &str = "contract_version";
 
 // Contract version - increment on upgrades
@@ -342,26 +341,6 @@ impl CrowdsaleContract {
         .publish(e);
     }
 
-    /// Set test mode to skip token transfers (owner only, for testing)
-    /// 
-    /// WARNING: This function should only be used in testnet/development environments.
-    /// When enabled, token transfers and mint calls are skipped, which is useful for testing
-    /// without requiring full token contract setup. This should NEVER be enabled in production.
-    #[only_owner]
-    pub fn set_test_mode(e: &Env, enabled: bool) {
-        e.storage()
-            .persistent()
-            .set(&Bytes::from_slice(e, TEST_MODE_KEY.as_bytes()), &enabled);
-    }
-
-    /// Get test mode status
-    pub fn is_test_mode(e: &Env) -> bool {
-        e.storage()
-            .persistent()
-            .get(&Bytes::from_slice(e, TEST_MODE_KEY.as_bytes()))
-            .unwrap_or(false)
-    }
-
     /// Set or update rate for a specific asset (owner only)
     #[only_owner]
     pub fn set_asset_rate(
@@ -632,35 +611,21 @@ impl CrowdsaleContract {
             .unwrap();
         
         let stablecoin_client = token::Client::new(e, &asset_contract);
-        
-        // Skip transfer if test mode is enabled (for testing without token minting)
-        let test_mode: bool = e
-            .storage()
-            .persistent()
-            .get(&Bytes::from_slice(e, TEST_MODE_KEY.as_bytes()))
-            .unwrap_or(false);
-        
-        if !test_mode {
-            stablecoin_client.transfer(&buyer, &MuxedAddress::from(&treasury), &amount);
-        }
-        
+        stablecoin_client.transfer(&buyer, &MuxedAddress::from(&treasury), &amount);
+
         // Mint tokens to buyer (requires this contract to have minter role)
         let token_contract: Address = e
             .storage()
             .persistent()
             .get(&Bytes::from_slice(e, TOKEN_CONTRACT_KEY.as_bytes()))
             .unwrap();
-            
+
         let crowdsale_contract = e.current_contract_address();
-        
-        // Skip mint call in test mode (token contract may not be set up for minting in tests)
-        if !test_mode {
-            e.invoke_contract::<()>(
-                &token_contract,
-                &Symbol::new(e, "mint"),
-                (crowdsale_contract, buyer.clone(), tokens).into_val(e),
-            );
-        }
+        e.invoke_contract::<()>(
+            &token_contract,
+            &Symbol::new(e, "mint"),
+            (crowdsale_contract, buyer.clone(), tokens).into_val(e),
+        );
         
         // Update state
         e.storage()

@@ -108,14 +108,14 @@ owner:    batch_distribute_automatic            (Automatic method)
 
 - **Events:** `Symbol` first topic + optional address/distribution-id topics;
   see each contract doc's Event Index. Some actions emit **no** event
-  (`set_test_mode`, `set_user_cap`) — these are monitored by function call.
+  (`set_user_cap`) — these are monitored by function call.
 - **`version() -> u32`** on all three contracts tracks `contract_version`
   (currently `1`) for upgrade bookkeeping.
 - **Fail-closed compliance:** `is_whitelist_required()` panics on expired state
   rather than defaulting to `false` (token, crowdsale).
 - **Batch bound:** payout batch functions cap at `MAX_BATCH_SIZE = 200`.
-- **Test seams:** `set_test_mode` (crowdsale, testnet only — remove for mainnet)
-  and `#[cfg(test)]` helpers never reach release WASM.
+- **Test seams:** `#[cfg(test)]` helpers never reach release WASM; the former
+  `set_test_mode`/`is_test_mode` bypass was removed (T1 remediation).
 
 ## Upgrade Model
 
