@@ -3,7 +3,7 @@
   "paused": false,
   "networks": ["stellar_testnet"],
   "addresses": [
-    { "address": "<CROWDSALE_CONTRACT_ID_TESTNET>" }
+    { "address": "CBVJ2GDONNJ2TOGNLRX2PSYUGZ7K3IGXUIVX6DXCZBUU6JCKLHED5HBI" }
   ],
   "match_conditions": {
     "functions": [

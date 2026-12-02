@@ -1,0 +1,118 @@
+---
+# SEP-0055 Contract Build Verification
+# Builds all three contract WASMs with `source_repo` (+ optional `home_domain`)
+# metadata embedded in `contractmetav0`, creates GitHub artifact attestations
+# (in-toto provenance) for each binary, and publishes them on a GitHub release.
+# Explorers such as stellar.expert can then resolve sha256:<wasm_hash> against
+# this repository's attestations and display the verified source link.
+#
+# Deploy contracts ONLY from the artifacts produced here — the embedded
+# metadata changes the WASM hash, so the attested artifact must be
+# byte-identical to what is deployed on-chain.
+name: Build and Release (SEP-55)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_name:
+        description: "Release Version (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: write
+  attestations: write
+
+env:
+  # Domain hosting the org's SEP-1 stellar.toml. Set a real domain, or leave
+  # empty to skip the home_domain metadata entry (source_repo is required).
+  HOME_DOMAIN: ""
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        crate: [token, crowdsale, payout]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update
+      - run: rustup target add wasm32v1-none
+      - run: cargo version
+
+      - name: Set up env vars
+        run: |
+          echo "WASM_FILE=target/wasm32v1-none/release/${{ matrix.crate }}.wasm" >> $GITHUB_ENV
+          if [ -n "${{ github.event.inputs.release_name }}" ]; then
+            echo "TAG_NAME=${{ github.event.inputs.release_name }}" >> $GITHUB_ENV
+          else
+            echo "TAG_NAME=${{ github.ref_name }}" >> $GITHUB_ENV
+          fi
+
+      - uses: stellar/stellar-cli@v30.0.1
+        with:
+          version: 30.0.1
+
+      - name: Build contract (embed SEP-55 metadata)
+        run: |
+          cd ${{ matrix.crate }}
+          META="--meta source_repo=github:${{ github.repository }}"
+          if [ -n "${{ env.HOME_DOMAIN }}" ]; then
+            META="$META --meta home_domain=${{ env.HOME_DOMAIN }}"
+          fi
+          stellar contract build $META
+          cd ..
+
+      - name: Upload WASM to Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.crate }}.wasm
+          path: ${{ env.WASM_FILE }}
+
+      - name: Build Attestation for Release
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ matrix.crate }}.wasm
+          subject-path: ${{ env.WASM_FILE }}
+
+      - name: Make a new Release
+        id: release
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            try {
+              const { data: existing } = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag: '${{ env.TAG_NAME }}',
+              });
+              core.setOutput('release_id', existing.id);
+            } catch (e) {
+              const { data } = await github.rest.repos.createRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag_name: '${{ env.TAG_NAME }}',
+                target_commitish: '${{ github.sha }}',
+                name: '${{ env.TAG_NAME }}',
+              });
+              core.setOutput('release_id', data.id);
+            }
+
+      - name: Upload WASM to Release
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            await github.rest.repos.uploadReleaseAsset({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: '${{ steps.release.outputs.release_id }}',
+              name: '${{ matrix.crate }}.wasm',
+              data: fs.readFileSync('${{ env.WASM_FILE }}'),
+            });

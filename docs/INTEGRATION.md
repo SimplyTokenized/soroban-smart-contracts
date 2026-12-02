@@ -7,12 +7,47 @@ event surface for indexers, and common pitfalls.
 
 | Contract | Testnet | Mainnet |
 |---|---|---|
-| Token | `<TOKEN_CONTRACT_ID_TESTNET>` | `<TOKEN_CONTRACT_ID>` |
-| Crowdsale | `<CROWDSALE_CONTRACT_ID_TESTNET>` | `<CROWDSALE_CONTRACT_ID>` |
-| Payout | `<PAYOUT_CONTRACT_ID_TESTNET>` | `<PAYOUT_CONTRACT_ID>` |
+| Token | `CCZYATVMH7CQIDQPTZC3SMB23U4LUJGLQE2YBA7WRTBG3BTSS4M2JK6I` | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` |
+| Crowdsale | `CBVJ2GDONNJ2TOGNLRX2PSYUGZ7K3IGXUIVX6DXCZBUU6JCKLHED5HBI` | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` |
+| Payout | `CC62LVINRJCL5EXVESSDJXTCOXA4RKWLLNRU255IPWBQTB6UNT24LRAG` | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` |
 
-> Populate during deployment (`docs/DEPLOYMENT.md`) — keep this table current; it
-> is the single source of truth for integrators and for `monitoring/` configs.
+> Keep this table current — it is the single source of truth for integrators and
+> for `monitoring/` configs.
+
+### Mainnet deployment record
+
+| | Token | Crowdsale | Payout |
+|---|---|---|---|
+| Contract ID | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` |
+| WASM hash (sha256) | `a184b0399e8e1bfef68d28bcc65a07144752d344ceb4b2e2bdc2e617891b950d` | `edcb88e4dff748045d502dd3b29dfe80bf14a446792f901a5390ba930ac89f40` | `1563a016daa682c5d582e331715e9911e5fcfd3ee1ba10686349d6ad1ef60543` |
+| Deploy tx | [`05d6930c…5905944`](https://stellar.expert/explorer/public/tx/281661258034003968#281661258034003969) | [`42af77c5…a58ae1`](https://stellar.expert/explorer/public/tx/281878226896535552#281878226896535553) | [`255f76e4…a903ff`](https://stellar.expert/explorer/public/tx/281881233374138368#281881233374138369) |
+| Deployed | 2026-11-20 13:55 UTC | 2026-11-23 12:04 UTC | 2026-11-23 13:03 UTC |
+
+- **Source commit:** [`f313245`](https://github.com/SimplyTokenized/soroban-smart-contracts/commit/f31324587c177af4cefa3d6ee06879b437d9943f)
+  (`f31324587c177af4cefa3d6ee06879b437d9943f`) — soroban-sdk 28.0.0, built with
+  Stellar CLI 30.0.1 / rustc 1.97.1 (per the WASM's embedded `contractmetav0`).
+  WASM builds are toolchain-sensitive, so rebuilding at this commit produces a
+  functionally identical but byte-different WASM — verify upgrades by `version()`
+  and the announced wasm hash, per `GOVERNANCE.md` §5.
+- **Contract owner (all three):** `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3`
+  — currently a single-signature account. Migration to the multisig owner
+  described in `GOVERNANCE.md` is tracked in `docs/governance-log.md`.
+- **Treasury (crowdsale):** `GDRG72SAEUQHSV72FPQBLQE2XNI2V5Y5NHVMQ4NBU3446HGD73EZUY4U`
+- **Token parameters:** name `Test_stellar`, symbol `TSTSTLR`, decimals `8`,
+  minting cap `50,000,000,000,000` base units (= 500,000 tokens), deployed with
+  `whitelist_required = true`.
+- **Known issue — payout `base_token`:** the payout contract was deployed with
+  `base_token` set to the owner account (`GAB4H32…`) instead of the token
+  contract (`CBTA6ERR…`). `base_token` is constructor-set with no setter, so
+  `take_onchain_snapshot` / balance-dependent distribution paths will fail.
+  Remediation (redeploy or `upgrade()` with migration) is tracked in
+  `docs/governance-log.md`. Do not create distributions until resolved.
+- **Verification:** each ID/hash above is the actual on-chain executable — check
+  with `stellar contract fetch --id <CONTRACT_ID> --network mainnet` and compare
+  `sha256`, or read `get_owner` / `base_token` / `token_contract` views.
+  No `source_repo`/`home_domain` WASM metadata (SEP-55) is embedded in this
+  deployment — see `.github/workflows/release.yml` for the attestation flow
+  used from the next release build onward.
 
 ## CLI (`stellar` CLI)
 

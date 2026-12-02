@@ -3,9 +3,9 @@
   "paused": false,
   "networks": ["stellar_testnet"],
   "addresses": [
-    { "address": "<TOKEN_CONTRACT_ID_TESTNET>" },
-    { "address": "<CROWDSALE_CONTRACT_ID_TESTNET>" },
-    { "address": "<PAYOUT_CONTRACT_ID_TESTNET>" }
+    { "address": "CCZYATVMH7CQIDQPTZC3SMB23U4LUJGLQE2YBA7WRTBG3BTSS4M2JK6I" },
+    { "address": "CBVJ2GDONNJ2TOGNLRX2PSYUGZ7K3IGXUIVX6DXCZBUU6JCKLHED5HBI" },
+    { "address": "CC62LVINRJCL5EXVESSDJXTCOXA4RKWLLNRU255IPWBQTB6UNT24LRAG" }
   ],
   "match_conditions": {
     "functions": [

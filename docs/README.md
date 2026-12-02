@@ -27,6 +27,8 @@ SimplyTokenized Soroban smart contracts.
 
 - [`../GOVERNANCE.md`](../GOVERNANCE.md) — roles, multisig procedures, change
   and incident processes (OpenZeppelin-aligned)
+- [governance-log.md](governance-log.md) — deployment record, executed
+  privileged actions, and open governance items
 - [`../SECURITY.md`](../SECURITY.md) — security policy, per-function risk
   assessments, mainnet deployment checklist
 - [coverage_report.md](coverage_report.md) — test coverage summary

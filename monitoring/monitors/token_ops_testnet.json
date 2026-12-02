@@ -3,7 +3,7 @@
   "paused": false,
   "networks": ["stellar_testnet"],
   "addresses": [
-    { "address": "<TOKEN_CONTRACT_ID_TESTNET>" }
+    { "address": "CCZYATVMH7CQIDQPTZC3SMB23U4LUJGLQE2YBA7WRTBG3BTSS4M2JK6I" }
   ],
   "match_conditions": {
     "functions": [

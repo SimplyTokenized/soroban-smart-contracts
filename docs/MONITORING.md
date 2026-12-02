@@ -44,12 +44,12 @@ monitoring/
 ├── networks/
 │   ├── stellar_testnet.json      # RPC + schedule (testnet)
 │   └── stellar_mainnet.json      # RPC + schedule (mainnet)
-├── monitors/
-│   ├── admin_critical.json       # ownership, upgrade, pause, emergency, test-mode
-│   ├── token_ops.json            # mint, cap, minter, whitelist admin, transfers
-│   ├── crowdsale_ops.json        # sale config, pricing/oracle, treasury, buy
-│   ├── payout_ops.json           # distribution lifecycle, funding, payouts
-│   └── failed_transactions.json  # any failed tx touching our contracts
+├── monitors/                     # one file per monitor per network (*_mainnet, *_testnet)
+│   ├── admin_critical_*.json     # ownership, upgrade, pause, emergency, test-mode
+│   ├── token_ops_*.json          # mint, cap, minter, whitelist admin, transfers
+│   ├── crowdsale_ops_*.json      # sale config, pricing/oracle, treasury, buy
+│   ├── payout_ops_*.json         # distribution lifecycle, funding, payouts
+│   └── failed_transactions_*.json# any failed tx touching our contracts
 ├── triggers/
 │   ├── slack_notifications.json
 │   ├── discord_notifications.json
@@ -96,7 +96,7 @@ cp /path/to/repo/monitoring/networks/*.json   config/networks/
 cp /path/to/repo/monitoring/monitors/*.json   config/monitors/
 cp /path/to/repo/monitoring/triggers/*.json   config/triggers/
 cp /path/to/repo/monitoring/filters/*.sh      config/filters/
-# Edit monitors/*.json: replace <TOKEN_CONTRACT_ID> etc. with deployed IDs
+# monitors/*.json already carry the deployed IDs (docs/INTEGRATION.md)
 # Export secrets: SLACK_WEBHOOK_URL / DISCORD_WEBHOOK_URL / TELEGRAM_*…
 ./target/release/openzeppelin-monitor --check     # validate config
 ./target/release/openzeppelin-monitor             # run

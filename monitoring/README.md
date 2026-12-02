@@ -35,21 +35,12 @@ cp /path/to/soroban-smart-contracts/monitoring/filters/*.sh     config/filters/
 chmod +x config/filters/*.sh
 ```
 
-### 3. Fill in contract addresses
+### 3. Contract addresses
 
-Every file in `monitors/` contains `<TOKEN_CONTRACT_ID_*>`, `<CROWDSALE_CONTRACT_ID_*>`,
-`<PAYOUT_CONTRACT_ID_*>` placeholders — replace with the deployed IDs from
-`docs/INTEGRATION.md`:
-
-```bash
-cd config/monitors
-sed -i '' 's/<TOKEN_CONTRACT_ID_MAINNET>/C…/g; \
-           s/<CROWDSALE_CONTRACT_ID_MAINNET>/C…/g; \
-           s/<PAYOUT_CONTRACT_ID_MAINNET>/C…/g' *_mainnet.json
-sed -i '' 's/<TOKEN_CONTRACT_ID_TESTNET>/C…/g; \
-           s/<CROWDSALE_CONTRACT_ID_TESTNET>/C…/g; \
-           s/<PAYOUT_CONTRACT_ID_TESTNET>/C…/g' *_testnet.json
-```
+Already populated with the deployed IDs (see the deployment record in
+`docs/INTEGRATION.md` — mainnet `CBTA6ERR…` / `CACJF7MJ…` / `CDB4A75Y…`,
+testnet `CCZYATVM…` / `CBVJ2GDO…` / `CC62LVIN…`). If a contract is redeployed
+(new ID), update `docs/INTEGRATION.md` first, then re-substitute here.
 
 The contract spec (function signatures) is auto-fetched from chain — no ABI/JSON
 needed in `addresses`.

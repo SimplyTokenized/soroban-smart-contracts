@@ -67,6 +67,34 @@ Signer management (rotation, removal, threshold change) is itself a high-thresho
 operation and follows the change procedure in §4 with a mandatory second-signer
 independent verification.
 
+### Deployed ownership (mainnet)
+
+Current on-chain state (`get_owner()` on each contract):
+
+| Contract | Contract ID | Owner account | Owner signer config |
+|---|---|---|---|
+| Token | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
+| Crowdsale | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
+| Payout | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
+
+**Status:** all three contracts are owned by the single-signature deployer
+account. Migration to multisig owner accounts (per the structure above) is an
+open action — tracked in `docs/governance-log.md`. Target signer configuration
+to be filled in when the owner accounts are provisioned:
+
+| Contract | Owner multisig account | Signers | Thresholds (low/med/high) |
+|---|---|---|---|
+| Token | `<TOKEN_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
+| Crowdsale | `<CROWDSALE_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
+| Payout | `<PAYOUT_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
+
+Signer public keys are recorded here and in the governance log once the
+`transfer_ownership` → `accept_ownership` pairs execute; they are publicly
+verifiable on Horizon at `/accounts/<owner>`.
+
+Testnet contracts are owned by `GAMH2E5HT6RWOJPCVKXLWG24M5MLGIZK7EAX5CHKIDLRCEYCQASISKO3`
+(single-sig testnet deployer; testnet does not require production multisig).
+
 ## 3. Alignment with OpenZeppelin Administration Best Practices
 
 | OZ practice | How this system implements it |
@@ -138,7 +166,7 @@ Severity and response (alert routing per `docs/MONITORING.md`):
 
 | Severity | Example | Procedure |
 |---|---|---|
-| **P1 — immediate** | unauthorized admin call, exploited function, oracle manipulation | Any single signer may submit `pause()` immediately (fast-path; the owner account's threshold still applies — keep the pause-capable threshold as low as safely possible for emergencies). Then convene signers, assess, decide on `upgrade`/`unpause`/rotation |
+| **P1 — immediate** | unauthorized admin call, exploited function, oracle manipulation | `pause()` the affected contract(s) immediately. `pause` is owner-gated, so the transaction must satisfy the owner account's threshold — a subset of signers meeting quorum can submit without waiting for full consensus; keep a reachable quorum plan (e.g. signers on-call) so response time is minutes, not the full announcement cycle. Then convene signers, assess, decide on `upgrade`/`unpause`/rotation |
 | **P2 — same day** | unexpected config change, failed-tx spike, funding discrepancy | Verify on-chain state; if benign and documented, close out; otherwise treat as P1 |
 | **P3 — routine** | large buys, claim volume | Informational; weekly review |
 

@@ -18,7 +18,19 @@ cd payout && stellar contract build && cd ..
 # artifacts: target/wasm32v1-none/release/{token,crowdsale,payout}.wasm
 ```
 
-Or per contract: `cd <crate> && make build` (uses `stellar contract build`).
+Or per contract: `cd <crate> && make build` (uses `stellar contract build`,
+with SEP-55 `source_repo` metadata embedded — see below).
+
+### SEP-55 build verification (release builds)
+
+`.github/workflows/release.yml` builds all three WASMs on tag `v*`, embeds
+`source_repo=github:SimplyTokenized/soroban-smart-contracts` (and optionally
+`home_domain`) into `contractmetav0`, attests each artifact with GitHub
+artifact attestations, and publishes them on the release. For verified-source
+display on stellar.expert, **deploy only the workflow-produced artifacts** —
+the metadata changes the wasm hash, so the attested binary must be the exact
+bytes deployed. Add `--meta home_domain=<domain>` when a SEP-1 `stellar.toml`
+is published.
 
 ## 2. Pre-Deployment Gate (mainnet)
 
@@ -84,8 +96,9 @@ stellar contract invoke --id $CROWDSALE --network testnet --is-view -- treasury
 stellar contract invoke --id $PAYOUT --network testnet --is-view -- base_token
 ```
 
-Record the contract IDs and deployment tx hashes in `docs/INTEGRATION.md` and in
-`monitoring/monitors/*.json` (replace the `C…_PLACEHOLDER` values).
+Record the contract IDs, WASM hashes, deployment tx hashes, and source commit
+in `docs/INTEGRATION.md` (deployment record), mirror the IDs into
+`monitoring/monitors/*.json`, and append an entry to `docs/governance-log.md`.
 
 ## 5. Enable Monitoring
 

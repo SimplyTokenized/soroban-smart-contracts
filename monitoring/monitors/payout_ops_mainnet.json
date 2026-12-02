@@ -3,7 +3,7 @@
   "paused": false,
   "networks": ["stellar_mainnet"],
   "addresses": [
-    { "address": "<PAYOUT_CONTRACT_ID_MAINNET>" }
+    { "address": "CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ" }
   ],
   "match_conditions": {
     "functions": [
