@@ -15,9 +15,9 @@
       { "signature": "renounce_ownership()", "expression": null },
       { "signature": "pause(Address)", "expression": null },
       { "signature": "unpause(Address)", "expression": null },
-      { "signature": "emergency_reset_sale(Address)", "expression": null },
-      { "signature": "set_test_mode(Address,Bool)", "expression": null },
-      { "signature": "update_treasury(Address,Address)", "expression": null }
+      { "signature": "emergency_reset_sale()", "expression": null },
+      { "signature": "set_test_mode(Bool)", "expression": null },
+      { "signature": "update_treasury(Address)", "expression": null }
     ],
     "events": [],
     "transactions": [

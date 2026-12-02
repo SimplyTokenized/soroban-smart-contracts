@@ -8,11 +8,11 @@
   "match_conditions": {
     "functions": [
       { "signature": "mint(Address,Address,I128)", "expression": null },
-      { "signature": "set_minter(Address,Address,Bool)", "expression": null },
-      { "signature": "set_cap(Address,I128)", "expression": null },
-      { "signature": "set_whitelist(Address,Address,Bool)", "expression": null },
-      { "signature": "set_whitelist_required(Address,Bool)", "expression": null },
-      { "signature": "transfer(Address,Address,I128)", "expression": "amount > 1000000000000" },
+      { "signature": "set_minter(Address,Bool)", "expression": null },
+      { "signature": "set_cap(I128)", "expression": null },
+      { "signature": "set_whitelist(Address,Bool)", "expression": null },
+      { "signature": "set_whitelist_required(Bool)", "expression": null },
+      { "signature": "transfer(Address,MuxedAddress,I128)", "expression": "amount > 1000000000000" },
       { "signature": "burn(Address,I128)", "expression": "amount > 1000000000000" },
       { "signature": "burn_from(Address,Address,I128)", "expression": "amount > 1000000000000" }
     ],

@@ -29,6 +29,8 @@ SimplyTokenized Soroban smart contracts.
   and incident processes (OpenZeppelin-aligned)
 - [governance-log.md](governance-log.md) — deployment record, executed
   privileged actions, and open governance items
+- [MULTISIG_MIGRATION.md](MULTISIG_MIGRATION.md) — operator runbook for the
+  multisig ownership migration + payout redeploy
 - [`../SECURITY.md`](../SECURITY.md) — security policy, per-function risk
   assessments, mainnet deployment checklist
 - [coverage_report.md](coverage_report.md) — test coverage summary
