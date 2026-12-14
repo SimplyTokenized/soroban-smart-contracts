@@ -210,15 +210,23 @@ stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only 
   take_onchain_snapshot --distribution_id 1 \
   --investors "[\"$INVESTOR\"]" --methods "[\"Claim\"]"
 stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  set_total_distribution_amount --distribution_id 1 --amount $AMT
+# Finalize the snapshot (M-01): expected_total must equal the recorded
+# snapshot total — here just the investor's balance; verify it first with
+# `get_distribution` (total_snapshot_balance field)
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
+  finalize_snapshot --distribution_id 1 --expected_total <recorded_total>
+stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
   advance_distribution_state --distribution_id 1 --new_state Compute
 
 # Fund — signed by whoever holds the payout token (investor OK):
 stellar contract invoke --id $PAYOUT_NEW --source <investor-identity> -- \
   fund_payout_token --funder $INVESTOR --distribution_id 1 --amount $AMT --token $TOKEN
 
-# Owner ops:
+# Owner ops — compute is paginated (count ≤ 60 per call; repeat until
+# is_amounts_finalized):
 stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
-  compute_payout_amounts --distribution_id 1 --total_payout_amount $AMT
+  compute_payout_amounts --distribution_id 1 --count 60
 stellar contract invoke --id $PAYOUT_NEW --source-account $P_OWNER --build-only -- \
   advance_distribution_state --distribution_id 1 --new_state Payout
 
@@ -267,4 +275,24 @@ stellar contract invoke --id $TOKEN --source deployer --send no -- \
 - The old payout stays owned by `GAB4H32`, permanently paused — documented
   remnant, no action needed.
 - `renounce_ownership` must **never** be called during this migration — it
-  would permanently remove admin control.
+  would permanently remove admin control. (Post-audit builds reject it
+  outright; deployed code still allows it, so this is a process rule.)
+
+## Post-migration operational notes (audit-informed)
+
+- **Oracle assets stay manual until the H-01 fix is live.** Do not call
+  `set_asset_oracle` for XLM or any volatile asset on the deployed crowdsale —
+  the inverted-price bug underpays/overpays by ~66×. Keep USDC/EURC on
+  `set_asset_rate` manual pricing until the audit-fixed WASM is uploaded and
+  `version()` confirms it.
+- **Manual minting** uses the dedicated ops wallet `GCDLACSC…` (minter role),
+  not an owner call — a single-sig key is enough. Whitelist additions stay
+  owner-gated (3-of-5): batch them, or consider a delegated whitelister role
+  in a future upgrade if per-investor onboarding volume requires it.
+- **Payout batch limits** (post-audit contract): investor registration ≤ 30,
+  compute ≤ 60/call (persistent cursor — call repeatedly), automatic
+  distribution ≤ 30, mark-paid ≤ 80, manual amounts ≤ 50.
+- **TTL upkeep:** pre-fix deployments don't bump TTLs — schedule
+  `stellar contract extend` on all three contracts before ~2027-03-20
+  (earliest persistent-entry expiry). Post-audit builds self-extend on every
+  mutating call.

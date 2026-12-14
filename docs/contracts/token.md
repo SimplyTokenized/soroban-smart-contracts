@@ -128,7 +128,7 @@ set_cap(new_cap: i128)
 Raises the minting cap. Governance-critical: **irreversible** — the cap can only
 increase, and burns do not lower it.
 
-**Panics:** `"Cap must be positive"` · `"New cap must exceed current supply to allow future minting"`
+**Panics:** `"Cap must be positive"` · `"New cap must exceed current supply to allow future minting"` · `"Cap cannot be lowered"`
 
 **Event:** `(cap_change)` → `new_cap`
 
@@ -200,17 +200,17 @@ When paused, `mint`, `transfer`, `transfer_from`, `approve`, `burn`, `burn_from`
 with `"Contract is paused"`. Admin functions (`set_minter`, `set_cap`, `set_whitelist`)
 remain available while paused.
 
-### Ownable (OZ default impl)
+### Ownable (OZ impl, two overrides)
 
 | Function | Notes |
 |---|---|
 | `get_owner() -> Option<Address>` | Current owner |
 | `transfer_ownership(new_owner: Address, live_until_ledger: U32)` | Owner auth; starts two-step transfer valid until `live_until_ledger` |
-| `accept_ownership()` | Pending owner accepts within the validity window |
-| `renounce_ownership()` | Owner auth; **irreversible** — contract becomes unowned |
+| `accept_ownership()` | Pending owner accepts within the validity window. **Moves the stored minter role + whitelist entry** from the old owner to the new one (L-01) — a departed owner cannot keep minting |
+| `renounce_ownership()` | **Disabled** — always panics (`"Renouncing ownership is disabled"`); with every admin function owner-gated, a renounce would freeze admin ops (incl. unpause/upgrade) forever (L-08) |
 
 **Events:** `ownership_transfer` → `(old_owner, new_owner, live_until_ledger)` ·
-`ownership_transfer_completed` → `new_owner` · `ownership_renounced` → `old_owner`
+`ownership_transfer_completed` → `new_owner`
 
 ### Upgradeable (OZ)
 

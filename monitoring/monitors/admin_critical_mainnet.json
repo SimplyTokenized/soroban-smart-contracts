@@ -1,29 +1,65 @@
 {
   "name": "Admin Critical Functions (Mainnet)",
   "paused": false,
-  "networks": ["stellar_mainnet"],
+  "networks": [
+    "stellar_mainnet"
+  ],
   "addresses": [
-    { "address": "CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO" },
-    { "address": "CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL" },
-    { "address": "CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ" }
+    {
+      "address": "CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO"
+    },
+    {
+      "address": "CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL"
+    },
+    {
+      "address": "CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ"
+    }
   ],
   "match_conditions": {
     "functions": [
-      { "signature": "upgrade(Bytes32,Address)", "expression": null },
-      { "signature": "transfer_ownership(Address,U32)", "expression": null },
-      { "signature": "accept_ownership()", "expression": null },
-      { "signature": "renounce_ownership()", "expression": null },
-      { "signature": "pause(Address)", "expression": null },
-      { "signature": "unpause(Address)", "expression": null },
-      { "signature": "emergency_reset_sale()", "expression": null },
-      { "signature": "set_test_mode(Bool)", "expression": null },
-      { "signature": "update_treasury(Address)", "expression": null }
+      {
+        "signature": "upgrade(Bytes32,Address)",
+        "expression": null
+      },
+      {
+        "signature": "transfer_ownership(Address,U32)",
+        "expression": null
+      },
+      {
+        "signature": "accept_ownership()",
+        "expression": null
+      },
+      {
+        "signature": "renounce_ownership()",
+        "expression": null
+      },
+      {
+        "signature": "pause(Address)",
+        "expression": null
+      },
+      {
+        "signature": "unpause(Address)",
+        "expression": null
+      },
+      {
+        "signature": "emergency_reset_sale(String)",
+        "expression": null
+      },
+      {
+        "signature": "update_treasury(Address)",
+        "expression": null
+      }
     ],
     "events": [],
     "transactions": [
-      { "status": "Success", "expression": null }
+      {
+        "status": "Success",
+        "expression": null
+      }
     ]
   },
   "trigger_conditions": [],
-  "triggers": ["stellar_p1_slack"]
+  "triggers": [
+    "stellar_p1_slack"
+  ]
 }

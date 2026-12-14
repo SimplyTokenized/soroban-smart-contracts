@@ -220,15 +220,18 @@ fn test_claim_payout_flow() {
     // Set total distribution amount
     client.set_total_distribution_amount(&distribution_id, &1000);
     
+    // Mint supply and finalize the snapshot before leaving Setup
+    token_admin.mint(&admin, &1000);
+    client.finalize_snapshot(&distribution_id, &1000);
+    
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
     
     // Fund distribution
-    token_admin.mint(&admin, &1000);
     client.fund_payout_token(&admin, &distribution_id, &1000, &token.address);
     
     // Compute payout amounts (requires Compute state)
-    client.compute_payout_amounts(&distribution_id, &1000);
+    client.compute_payout_amounts(&distribution_id, &60);
     
     // Advance to Payout state
     client.advance_distribution_state(&distribution_id, &DistributionState::Payout);
@@ -373,6 +376,9 @@ fn test_advance_distribution_state() {
     // Verify initial state is Setup
     let distribution = client.get_distribution(&distribution_id);
     assert_eq!(distribution.state, DistributionState::Setup);
+    
+    // Finalize the (empty) snapshot before leaving Setup
+    client.finalize_snapshot(&distribution_id, &0);
     
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
@@ -558,7 +564,7 @@ fn test_version() {
     let client = create_payout_contract(&e, &token);
     
     // Verify contract version
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
 }
 
 // ========== Coverage Improvement Tests - Phase 2 ==========
@@ -934,7 +940,7 @@ fn test_compute_payout_amounts_nonexistent() {
     let token = create_token_contract(&e, &admin);
     let client = create_payout_contract(&e, &token);
     
-    client.compute_payout_amounts(&999, &1000);
+    client.compute_payout_amounts(&999, &60);
 }
 
 #[test]
@@ -1263,16 +1269,17 @@ fn test_get_claimable_amount_already_paid() {
     let methods = Vec::from_array(&e, [PayoutMethod::Claim]);
     client.set_investor_balances(&distribution_id, &investors, &balances, &methods);
     client.set_total_distribution_amount(&distribution_id, &1000);
+    token_admin.mint(&admin, &1000);
+    client.finalize_snapshot(&distribution_id, &1000);
     
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
     
     // Fund distribution
-    token_admin.mint(&admin, &1000);
     client.fund_payout_token(&admin, &distribution_id, &1000, &token.address);
     
     // Compute payout amounts
-    client.compute_payout_amounts(&distribution_id, &1000);
+    client.compute_payout_amounts(&distribution_id, &60);
     
     // Advance to Payout state
     client.advance_distribution_state(&distribution_id, &DistributionState::Payout);
@@ -1318,10 +1325,13 @@ fn test_get_total_claimable_with_amounts_set() {
     // Set investor balance with Claim method
     client.set_investor_balance(&distribution_id, &investor, &1000, &PayoutMethod::Claim);
     client.set_total_distribution_amount(&distribution_id, &10000);
+    client.finalize_snapshot(&distribution_id, &1000);
+    client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
+    client.compute_payout_amounts(&distribution_id, &60);
     
-    // Get total claimable - should be > 0 now
+    // Get total claimable - tracks the computed unpaid Claim total (10000)
     let total = client.get_total_claimable(&distribution_id);
-    assert!(total > 0);
+    assert_eq!(total, 10000);
 }
 
 #[test]
@@ -1545,16 +1555,17 @@ fn test_get_total_claimable_negative_remaining() {
     
     // Set total distribution amount
     client.set_total_distribution_amount(&distribution_id, &10000);
+    token_admin.mint(&admin, &10000);
+    client.finalize_snapshot(&distribution_id, &1000);
     
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
     
     // Fund distribution
-    token_admin.mint(&admin, &10000);
     client.fund_payout_token(&admin, &distribution_id, &10000, &token.address);
     
     // Compute payout amounts
-    client.compute_payout_amounts(&distribution_id, &10000);
+    client.compute_payout_amounts(&distribution_id, &60);
     
     // Advance to Payout state
     client.advance_distribution_state(&distribution_id, &DistributionState::Payout);
@@ -1562,13 +1573,7 @@ fn test_get_total_claimable_negative_remaining() {
     // Claim payout - this increments payout_token_claimed
     client.claim_payout(&investor, &distribution_id);
     
-    // Now reduce total_distribution_amount to make total_claimable < payout_token_claimed
-    // total_claimable = (1000 * reduced_amount) / 1000 = reduced_amount
-    // payout_token_claimed = 10000 (the full claim amount)
-    // So if reduced_amount < 10000, claimable_remaining < 0
-    client.set_total_distribution_amount(&distribution_id, &1);
-    
-    // get_total_claimable should return 0 (line 1479: claimable_remaining < 0)
+    // The paid claim is no longer outstanding — total_claimable is 0
     let result = client.get_total_claimable(&distribution_id);
     assert_eq!(result, 0);
 }
@@ -1712,20 +1717,24 @@ fn test_compute_payouts_exceeds_funded_balance() {
     let methods = Vec::from_array(&e, [PayoutMethod::Claim]);
     client.set_investor_balances(&distribution_id, &investors, &balances, &methods);
 
-    // Fund with only 1000
+    // Fund with only 1000 while the intended distribution is 10000
+    client.set_total_distribution_amount(&distribution_id, &10000);
     token_admin.mint(&admin, &1000);
     client.fund_payout_token(&admin, &distribution_id, &1000, &token.address);
+    client.finalize_snapshot(&distribution_id, &1000);
 
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
 
-    // Try to compute with total_payout_amount = 10000 (exceeds funded 1000)
-    // Should scale down to funded amount (1000) instead of panicking
-    client.compute_payout_amounts(&distribution_id, &10000);
-
-    // Verify payout amount was scaled down to funded balance
+    // Entitlement is computed from the full distribution amount (H-02), not
+    // scaled to whatever was funded
+    client.compute_payout_amounts(&distribution_id, &60);
     let payout = client.get_payout_amount(&distribution_id, &investor);
-    assert_eq!(payout, 1000, "Payout should be scaled down to funded balance");
+    assert_eq!(payout, 10000, "Entitlement must equal the full intended share");
+
+    // Moving to Payout fails until funding covers the on-chain total (L-05)
+    let r = client.try_advance_distribution_state(&distribution_id, &DistributionState::Payout);
+    assert!(r.is_err());
 }
 
 #[test]
@@ -1904,12 +1913,13 @@ fn test_take_onchain_snapshot_populates_investor_list() {
     assert_eq!(list.get(0).unwrap(), investor);
 
     client.set_total_distribution_amount(&distribution_id, &1000);
+    client.finalize_snapshot(&distribution_id, &1000);
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
 
     token_admin.mint(&admin, &1000);
     client.fund_payout_token(&admin, &distribution_id, &1000, &token.address);
 
-    client.compute_payout_amounts(&distribution_id, &1000);
+    client.compute_payout_amounts(&distribution_id, &60);
 
     // Without list insertion, compute iterates an empty InvestorList and the
     // investor silently gets no payout amount.
@@ -1935,14 +1945,15 @@ fn test_withdraw_unclaimed_updates_available_funds() {
     let methods = Vec::from_array(&e, [PayoutMethod::Claim]);
     client.set_investor_balances(&distribution_id, &investors, &balances, &methods);
     client.set_total_distribution_amount(&distribution_id, &1000);
+    token_admin.mint(&admin, &2000);
+    client.finalize_snapshot(&distribution_id, &1000);
 
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
 
     // Fund 2000 but only 1000 is claimable
-    token_admin.mint(&admin, &2000);
     client.fund_payout_token(&admin, &distribution_id, &2000, &token.address);
 
-    client.compute_payout_amounts(&distribution_id, &1000);
+    client.compute_payout_amounts(&distribution_id, &60);
     client.advance_distribution_state(&distribution_id, &DistributionState::Payout);
 
     client.claim_payout(&investor, &distribution_id);
@@ -2025,4 +2036,384 @@ fn test_set_investor_balances_zero_removes_only_that_investor() {
     assert_eq!(client.get_investor_count(&distribution_id), 1);
     assert_eq!(client.get_investor_balance(&distribution_id, &investor1), 0);
     assert_eq!(client.get_investor_balance(&distribution_id, &investor2), 2000);
+}
+
+// ========== Audit regression tests (Dec 2026 report) ==========
+
+/// H-02: a mixed Claim+Bank distribution funds only the on-chain share, and
+/// each investor still receives the full entitlement — the bank-paid share is
+/// not deducted from the claimer's payout (previously double-discounted).
+#[test]
+fn audit_h02_bank_share_fair_entitlement() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1_000_000);
+
+    let claimer = Address::generate(&e);
+    let banker = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [claimer.clone(), banker.clone()]),
+        &Vec::from_array(&e, [500i128, 500i128]),
+        &Vec::from_array(&e, [PayoutMethod::Claim, PayoutMethod::Bank]),
+    );
+
+    // 1000 total; the bank half is settled off-chain so only 500 is required
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &1000);
+    assert_eq!(client.get_required_funding_amount(&id), 500);
+    client.fund_payout_token(&admin, &id, &500, &token.address);
+
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+    client.claim_payout(&claimer, &id);
+
+    assert_eq!(token.balance(&claimer), 500);
+
+    client.batch_mark_payout_as_paid(&id, &Vec::from_array(&e, [banker.clone()]));
+    client.advance_distribution_state(&id, &DistributionState::Done);
+    assert_eq!(client.get_distribution_available_funds(&id), 0);
+}
+
+/// H-02/L-05: the funded pool must cover the computed on-chain total before
+/// the distribution can move to Payout — underfunding reverts instead of
+/// silently scaling entitlements down.
+#[test]
+fn audit_h02_underfunded_cannot_enter_payout() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &400);
+
+    let investor = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balance(&id, &investor, &500, &PayoutMethod::Claim);
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &500);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.compute_payout_amounts(&id, &60);
+
+    // Entitlement is the full 1000; only 400 funded -> Payout must revert
+    assert_eq!(client.get_payout_amount(&id, &investor), 1000);
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Payout).is_err());
+
+    // Topping up funding unblocks the transition
+    sac.mint(&admin, &600);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+}
+
+/// M-01: a cross-batch double count (balance moved between snapshot batches)
+/// exceeds the token supply and is rejected at finalize_snapshot.
+#[test]
+fn audit_m01_cross_batch_double_count_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    let alice = Address::generate(&e);
+    let bob = Address::generate(&e);
+    let carol = Address::generate(&e);
+    sac.mint(&alice, &100);
+    sac.mint(&carol, &100);
+
+    let id = client.create_distribution(&0, &token.address);
+    client.take_onchain_snapshot(&id, &Vec::from_array(&e, [alice.clone()]),
+        &Vec::from_array(&e, [PayoutMethod::Claim]));
+    // The same 100 moves to bob between snapshot batches
+    token.transfer(&alice, &bob, &100);
+    client.take_onchain_snapshot(&id,
+        &Vec::from_array(&e, [bob.clone(), carol.clone()]),
+        &Vec::from_array(&e, [PayoutMethod::Claim, PayoutMethod::Claim]));
+
+    // Recorded 300 vs the true total 200 — the operator's expected_total
+    // rejects the double count. (The supply cross-check applies when the
+    // base token implements SEP-41 total_supply; the test SAC does not.)
+    assert_eq!(client.get_distribution(&id).total_snapshot_balance, 300);
+    assert!(client.try_finalize_snapshot(&id, &200).is_err());
+    client.finalize_snapshot(&id, &300); // recorded total is still accepted
+}
+
+/// M-01: leaving Setup requires finalize_snapshot, and the expected total
+/// must equal the recorded snapshot total.
+#[test]
+fn audit_m01_finalize_gates_setup_exit() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1000);
+
+    let investor = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balance(&id, &investor, &100, &PayoutMethod::Claim);
+
+    // Cannot leave Setup without finalizing
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Compute).is_err());
+    // Wrong expected total is rejected
+    assert!(client.try_finalize_snapshot(&id, &50).is_err());
+    client.finalize_snapshot(&id, &100);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+}
+
+/// H-03: compute is paginated — a distribution with more investors than the
+/// per-transaction budget is priced over multiple calls instead of one
+/// unbounded loop.
+#[test]
+fn audit_h03_compute_paginates_all_investors() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1_000_000_000);
+
+    let id = client.create_distribution(&0, &token.address);
+    // 120 investors in batches of 30 (MAX_INVESTOR_BATCH)
+    for _ in 0..4u32 {
+        let mut investors = Vec::new(&e);
+        let mut balances = Vec::new(&e);
+        let mut methods = Vec::new(&e);
+        for _ in 0..30 {
+            investors.push_back(Address::generate(&e));
+            balances.push_back(1i128);
+            methods.push_back(PayoutMethod::Claim);
+        }
+        client.set_investor_balances(&id, &investors, &balances, &methods);
+    }
+    assert_eq!(client.get_investor_count(&id), 120);
+    client.set_total_distribution_amount(&id, &1200);
+    client.finalize_snapshot(&id, &120);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1200, &token.address);
+
+    // MAX_COMPUTE_BATCH = 60 -> two calls cover all 120 investors
+    client.compute_payout_amounts(&id, &60);
+    assert!(!client.is_amounts_finalized(&id));
+    assert_eq!(client.get_compute_cursor(&id), 60);
+    client.compute_payout_amounts(&id, &60);
+    assert!(client.is_amounts_finalized(&id));
+
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+    // Each investor is entitled to 10 (1200 * 1/120)
+    let first = client.get_investor_list(&id).get(0).unwrap();
+    assert_eq!(client.get_payout_amount(&id, &first), 10);
+}
+
+/// L-16/M-02: batch_distribute_automatic skips non-whitelisted investors
+/// instead of paying them (claim path always enforced the whitelist).
+#[test]
+fn audit_l16_automatic_skips_non_whitelisted() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    let owner = Address::generate(&e);
+    let cid = e.register(crate::PayoutContract, (&owner, &token.address, &Some(true)));
+    let client = PayoutContractClient::new(&e, &cid);
+    sac.mint(&admin, &1000);
+
+    let x = Address::generate(&e); // never whitelisted
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balance(&id, &x, &1, &PayoutMethod::Automatic);
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &1);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+
+    // The call succeeds but nothing is transferred to x
+    client.batch_distribute_automatic(&id, &Vec::from_array(&e, [x.clone()]));
+    assert_eq!(token.balance(&x), 0);
+    assert!(!client.has_been_paid(&id, &x));
+}
+
+/// M-02: one failing recipient (e.g. frozen by the issuer) no longer reverts
+/// the whole automatic batch — good recipients are paid, the bad one is
+/// skipped and stays unpaid.
+#[test]
+fn audit_m02_frozen_recipient_does_not_halt_batch() {
+    use soroban_sdk::testutils::IssuerFlags;
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let sacv2 = e.register_stellar_asset_contract_v2(admin.clone());
+    sacv2.issuer().set_flag(IssuerFlags::RevocableFlag);
+    let token = token::Client::new(&e, &sacv2.address());
+    let sac = token::StellarAssetClient::new(&e, &sacv2.address());
+    let cid = e.register(crate::PayoutContract, (&Address::generate(&e), &token.address, &Some(false)));
+    let client = PayoutContractClient::new(&e, &cid);
+    sac.mint(&admin, &1000);
+
+    let good = Address::generate(&e);
+    let bad = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [good.clone(), bad.clone()]),
+        &Vec::from_array(&e, [1i128, 1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Automatic, PayoutMethod::Automatic]),
+    );
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &2);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+
+    sac.set_authorized(&bad, &false); // issuer freezes one holder
+    client.batch_distribute_automatic(&id, &Vec::from_array(&e, [good.clone(), bad.clone()]));
+    assert_eq!(token.balance(&good), 500);
+    assert_eq!(token.balance(&bad), 0);
+    assert!(!client.has_been_paid(&id, &bad));
+    // The unpaid investor still blocks Done — the batch wasn't silently marked
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Done).is_err());
+}
+
+/// M-02: an unresponsive claimer can no longer block Done forever — after the
+/// payout deadline the owner expires their payout and recovers the amount.
+#[test]
+fn audit_m02_expire_unblocks_done() {
+    use soroban_sdk::testutils::Ledger as _;
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1000);
+
+    let a = Address::generate(&e);
+    let b = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [a.clone(), b.clone()]),
+        &Vec::from_array(&e, [1i128, 1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Claim, PayoutMethod::Claim]),
+    );
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &2);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+
+    client.claim_payout(&a, &id);
+    assert_eq!(token.balance(&a), 500);
+    // b never claims -> Done stays blocked
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Done).is_err());
+
+    // Deadline + expiry resolves b without a signature
+    let now = e.ledger().timestamp();
+    client.set_payout_deadline(&id, &(now + 100));
+    assert!(client.try_expire_payout(&id, &b).is_err()); // too early
+    e.ledger().set_timestamp(now + 101);
+    client.expire_payout(&id, &b);
+    assert!(client.try_claim_payout(&b, &id).is_err()); // no longer claimable
+
+    client.advance_distribution_state(&id, &DistributionState::Done);
+    // b's 500 returns to the owner via withdraw_unclaimed
+    assert_eq!(client.withdraw_unclaimed(&id), 500);
+}
+
+/// L-09: get_total_claimable reports only unpaid Claim-method amounts — the
+/// old formula mixed Automatic payouts into the deduction.
+#[test]
+fn audit_l09_total_claimable_counts_unpaid_claims() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1000);
+
+    let claimer = Address::generate(&e);
+    let auto = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [claimer.clone(), auto.clone()]),
+        &Vec::from_array(&e, [1i128, 1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Claim, PayoutMethod::Automatic]),
+    );
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &2);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+
+    // Automatic investor is paid; the claimer is still owed 500
+    client.batch_distribute_automatic(&id, &Vec::from_array(&e, [auto.clone()]));
+    assert_eq!(client.get_claimable_amount(&id, &claimer), 500);
+    assert_eq!(client.get_total_claimable(&id), 500);
+
+    // Once the claimer claims, nothing remains claimable
+    client.claim_payout(&claimer, &id);
+    assert_eq!(client.get_total_claimable(&id), 0);
+}
+
+/// Owner escape hatches stay closed: Bank-only mark_paid skips Claim
+/// investors, balances can't be edited outside Setup, and states can't
+/// move backward.
+#[test]
+fn audit_payout_escape_hatches_closed() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_payout_contract(&e, &token);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    sac.mint(&admin, &1000);
+
+    let a = Address::generate(&e);
+    let b = Address::generate(&e);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [a.clone(), b.clone()]),
+        &Vec::from_array(&e, [1i128, 1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Claim, PayoutMethod::Claim]),
+    );
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &2);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+    client.claim_payout(&a, &id);
+
+    // 1) mark_paid only applies to Bank-method investors — b stays unpaid
+    client.batch_mark_payout_as_paid(&id, &Vec::from_array(&e, [b.clone()]));
+    assert!(!client.has_been_paid(&id, &b));
+
+    // 2) balances/methods cannot be edited after Setup
+    assert!(client.try_set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [b.clone()]),
+        &Vec::from_array(&e, [1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Bank]),
+    ).is_err());
+
+    // 3) no backward or early transitions
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Setup).is_err());
+    assert!(client.try_advance_distribution_state(&id, &DistributionState::Done).is_err());
 }

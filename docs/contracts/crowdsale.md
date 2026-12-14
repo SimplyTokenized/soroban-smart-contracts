@@ -70,23 +70,28 @@ Byte-string keys: `token_contract`, `treasury`, `sale_start`, `sale_end`,
 
 ## Pricing Math
 
-**Manual mode** — if an `AssetRate` exists for the asset:
+The payment `amount` (in its own base units) is first normalized to the sale
+token's decimals:
 
 ```text
-tokens = amount * rate_numerator / rate_denominator
+normalized = amount * 10^(sale_decimals − payment_decimals)   // or ÷ when payment has more
 ```
 
-otherwise the global offering price:
+**Manual mode** — every supported asset requires an explicit `AssetRate`
+(no global-price fallback; a missing rate reverts with
+`"Asset rate not configured"`):
 
 ```text
-tokens = amount * price_numerator / price_denominator
+tokens = normalized * rate_numerator / rate_denominator
 ```
 
-**Oracle mode:**
+**Oracle mode** — SEP-40 returns the payment asset's price in the oracle's
+base currency; the offering `price_num/price_den` is tokens per base-currency
+unit (H-01 fix — previously inverted):
 
 ```text
-base_amount = amount * 10^oracle_decimals / oracle_price
-tokens      = base_amount * price_numerator / price_denominator
+tokens = normalized * oracle_price * price_numerator
+              / (10^oracle_decimals * price_denominator)
 ```
 
 - Prices older than **3600 s** are rejected (`"Oracle price too stale"`)
@@ -141,8 +146,10 @@ remove_asset_rate(asset_contract: Address)
 ```
 
 `support_asset` whitelists a payment token for `buy`. `set_asset_rate` sets a manual
-per-asset rate (`rate_*` must be positive). `remove_asset_rate` clears it — buys
-then fall back to the global price (still allowed if the asset is supported).
+per-asset rate (`rate_*` must be positive; `decimals` must equal the payment
+token's real `decimals()` or the call reverts — L-15). `remove_asset_rate`
+clears it — buys then revert with `"Asset rate not configured"` (there is no
+global-price fallback).
 
 **Events:** `(asset_supported, asset)` → `bool` · `(asset_rate_set, asset)` →
 `AssetRate` · `(asset_rate_removed, asset)` → `true`
@@ -183,13 +190,15 @@ cap (absent = `i128::MAX`, i.e. unlimited).
 
 ```text
 update_treasury(new_treasury: Address)
-emergency_reset_sale()
+emergency_reset_sale(reason: String)
 ```
 
 - `update_treasury` — redirects future sale proceeds.
-- `emergency_reset_sale` — resets `total_sold` to `0` so `open_sale` can run again.
-  **Governance-critical**: can reset sale progress mid-flight; must be wrapped in
-  the multisig procedure in `GOVERNANCE.md`. See `SECURITY.md` risk assessment.
+- `emergency_reset_sale` — resets `total_sold` to `0` so `open_sale` can run
+  again. Requires the contract to be **paused** first and takes an on-chain
+  `reason` for the audit trail. **Governance-critical**: can reset sale
+  progress mid-flight; must be wrapped in the multisig procedure in
+  `GOVERNANCE.md`. See `SECURITY.md` risk assessment.
 
 **Events:** `(treasury_updated)` → `new_treasury` · `(emergency_sale_reset)` →
 `true`
@@ -199,22 +208,33 @@ emergency_reset_sale()
 #### `buy`
 
 ```text
-buy(buyer: Address, asset_contract: Address, amount: I128)
+buy(buyer: Address, asset_contract: Address, amount: I128, min_tokens_out: I128)
 ```
 
-`buyer.require_auth()`. **`when_not_paused`.**
+`buyer.require_auth()`. **`when_not_paused`.** `min_tokens_out` is buyer-side
+slippage protection: the computed token amount must be `>= min_tokens_out` or
+the call reverts — quote with `calculate_tokens` and pass a floor (e.g. minus
+a tolerance) so an owner rate change between quote and execution can't
+underpay the buyer (L-14). Pass `0` to disable.
 
 Flow: check sale window → asset supported → whitelist (if required) → compute
-`tokens` (manual or oracle path) → `tokens > 0` → `>= min_tokens_received` → user
-cap → global cap → `asset.transfer(buyer → treasury, amount)` →
-`token.mint(crowdsale, buyer, tokens)` → update `UserAllocation` + `total_sold`.
+`tokens` (manual or oracle path) → `tokens > 0` → `>= min_tokens_received` and
+`>= min_tokens_out` → user cap → global cap → `asset.transfer(buyer →
+treasury, amount)` → `token.mint(crowdsale, buyer, tokens)` → update
+`UserAllocation` + `total_sold`.
+
+Every supported asset needs an explicit price: a `set_asset_rate` entry for
+manual mode or a `set_asset_oracle` configuration — there is no global-price
+fallback (L-15). The payment token's decimals are normalized to the sale
+token's before the rate applies.
 
 **Panics:** `"Sale not configured"` · `"sale has not started"` · `"sale has ended"` ·
-`"Asset not supported"` · `"not whitelisted"` · oracle errors (`"Oracle address not
-configured"`, `"Oracle asset not configured"`, `"Oracle price not available"`,
-`"Oracle price too stale"`, `"Invalid oracle price: must be positive"`, `"Oracle
-decimals too large"`) · `"Invalid token amount"` · `"Below minimum tokens"` ·
-`"Exceeds user cap"` · `"Exceeds global cap"` · `"Contract is paused"` · upstream
+`"Asset not supported"` · `"not whitelisted"` · `"Asset rate not configured"` ·
+oracle errors (`"Oracle address not configured"`, `"Oracle asset not
+configured"`, `"Oracle price not available"`, `"Oracle price too stale"`,
+`"Invalid oracle price: must be positive"`, `"Oracle decimals too large"`) ·
+`"Invalid token amount"` · `"Below minimum tokens"` · `"Below buyer minimum
+tokens"` · `"Exceeds user cap"` · `"Exceeds global cap"` · `"Contract is paused"` · upstream
 token `transfer`/`mint` failures (insufficient balance, crowdsale not a minter, etc.)
 
 **Event:** `(tokens_purchased, buyer, asset_contract)` → `(amount_paid, tokens_minted)`

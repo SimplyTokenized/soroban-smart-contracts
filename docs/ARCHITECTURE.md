@@ -110,10 +110,12 @@ owner:    batch_distribute_automatic            (Automatic method)
   see each contract doc's Event Index. Some actions emit **no** event
   (`set_user_cap`) — these are monitored by function call.
 - **`version() -> u32`** on all three contracts tracks `contract_version`
-  (currently `1`) for upgrade bookkeeping.
+  (`2` in the post-audit build) for upgrade bookkeeping.
 - **Fail-closed compliance:** `is_whitelist_required()` panics on expired state
   rather than defaulting to `false` (token, crowdsale).
-- **Batch bound:** payout batch functions cap at `MAX_BATCH_SIZE = 200`.
+- **Batch bound:** payout batch functions are capped per operation —
+  investors ≤ 30, compute ≤ 60 (paginated cursor), automatic ≤ 30,
+  mark-paid ≤ 80, manual ≤ 50 (H-03).
 - **Test seams:** `#[cfg(test)]` helpers never reach release WASM; the former
   `set_test_mode`/`is_test_mode` bypass was removed (T1 remediation).
 

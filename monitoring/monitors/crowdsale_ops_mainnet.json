@@ -16,7 +16,7 @@
       { "signature": "set_whitelist(Address,Bool)", "expression": null },
       { "signature": "set_whitelist_required(Bool)", "expression": null },
       { "signature": "set_user_cap(Address,I128)", "expression": null },
-      { "signature": "buy(Address,Address,I128)", "expression": "amount > 1000000000000" }
+      { "signature": "buy(Address,Address,I128,I128)", "expression": "amount > 1000000000000" }
     ],
     "events": [],
     "transactions": [

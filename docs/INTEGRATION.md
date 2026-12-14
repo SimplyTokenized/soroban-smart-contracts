@@ -9,7 +9,7 @@ event surface for indexers, and common pitfalls.
 |---|---|---|
 | Token | `CCZYATVMH7CQIDQPTZC3SMB23U4LUJGLQE2YBA7WRTBG3BTSS4M2JK6I` | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` |
 | Crowdsale | `CBVJ2GDONNJ2TOGNLRX2PSYUGZ7K3IGXUIVX6DXCZBUU6JCKLHED5HBI` | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` |
-| Payout | `CC62LVINRJCL5EXVESSDJXTCOXA4RKWLLNRU255IPWBQTB6UNT24LRAG` | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` |
+| Payout | `CC62LVINRJCL5EXVESSDJXTCOXA4RKWLLNRU255IPWBQTB6UNT24LRAG` | `CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ` |
 
 > Keep this table current — it is the single source of truth for integrators and
 > for `monitoring/` configs.
@@ -18,10 +18,15 @@ event surface for indexers, and common pitfalls.
 
 | | Token | Crowdsale | Payout |
 |---|---|---|---|
-| Contract ID | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` |
-| WASM hash (sha256) | `a184b0399e8e1bfef68d28bcc65a07144752d344ceb4b2e2bdc2e617891b950d` | `edcb88e4dff748045d502dd3b29dfe80bf14a446792f901a5390ba930ac89f40` | `1563a016daa682c5d582e331715e9911e5fcfd3ee1ba10686349d6ad1ef60543` |
-| Deploy tx | [`05d6930c…5905944`](https://stellar.expert/explorer/public/tx/281661258034003968#281661258034003969) | [`42af77c5…a58ae1`](https://stellar.expert/explorer/public/tx/281878226896535552#281878226896535553) | [`255f76e4…a903ff`](https://stellar.expert/explorer/public/tx/281881233374138368#281881233374138369) |
-| Deployed | 2026-11-20 13:55 UTC | 2026-11-23 12:04 UTC | 2026-11-23 13:03 UTC |
+| Contract ID | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ` |
+| WASM hash (sha256) | `a184b0399e8e1bfef68d28bcc65a07144752d344ceb4b2e2bdc2e617891b950d` | `70469cb976cabb293458cb6a067d3c2261e4f187c84235a9e59ad865846c2b4e` (upgraded 2026-12-07, tx `33beb59f…`) | `—` (fetch via `stellar contract fetch`) |
+| Deploy tx | [`05d6930c…5905944`](https://stellar.expert/explorer/public/tx/281661258034003968#281661258034003969) | [`42af77c5…a58ae1`](https://stellar.expert/explorer/public/tx/281878226896535552#281878226896535553) | `ce6aee6c…` |
+| Deployed | 2026-11-20 13:55 UTC | 2026-11-23 12:04 UTC | 2026-12-08 |
+
+> Superseded: the crowdsale originally ran wasm `edcb88e4…c89f40` until the
+> 2026-12-07 upgrade; the original payout `CDB4A75Y…` (wasm `1563a016…f60543`,
+> deployed 2026-11-23, tx `255f76e4…`) is deprecated — it carried a
+> misconfigured `base_token` (an account instead of `CBTA6ERR…`).
 
 - **Source commit:** [`f313245`](https://github.com/SimplyTokenized/soroban-smart-contracts/commit/f31324587c177af4cefa3d6ee06879b437d9943f)
   (`f31324587c177af4cefa3d6ee06879b437d9943f`) — soroban-sdk 28.0.0, built with
@@ -29,25 +34,30 @@ event surface for indexers, and common pitfalls.
   WASM builds are toolchain-sensitive, so rebuilding at this commit produces a
   functionally identical but byte-different WASM — verify upgrades by `version()`
   and the announced wasm hash, per `GOVERNANCE.md` §5.
-- **Contract owner (all three):** `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3`
-  — currently a single-signature account. Migration to the multisig owner
-  described in `GOVERNANCE.md` is tracked in `docs/governance-log.md`.
+- **Contract owners (per-contract multisigs, 5 signers × weight 1,
+  thresholds low=1 / med=3 / high=4, master key disabled):**
+  token `GCO34YATO6FGAEOVWJGMHJAZG7R2SXHN22LH7625T7Z3GVEN4WZYGZVD`,
+  crowdsale `GCJKT5WMXSMOCK523D65OAWE5JCTIKGMSKTDFHWOUONK54N7ZFV6WQ46`,
+  payout `GCRGUYFQHKL2ZRMFR2KXHKJ4AEE3T3LUDYH2VDM6SJNOJMYQVA324L4D`.
+  See the "Deployed ownership" table in `GOVERNANCE.md`.
+- **Minting:** delegated by the token owner to a dedicated operations wallet
+  `GCDLACSC6JTUVN34DRHCL5QJULJLK2H6RHPK5YUB65ME5KLYZEESGP57` (minter role).
+  The deployer `GAB4H32…` no longer holds any privileged role.
 - **Treasury (crowdsale):** `GDRG72SAEUQHSV72FPQBLQE2XNI2V5Y5NHVMQ4NBU3446HGD73EZUY4U`
 - **Token parameters:** name `Test_stellar`, symbol `TSTSTLR`, decimals `8`,
   minting cap `50,000,000,000,000` base units (= 500,000 tokens), deployed with
   `whitelist_required = true`.
-- **Known issue — payout `base_token`:** the payout contract was deployed with
-  `base_token` set to the owner account (`GAB4H32…`) instead of the token
-  contract (`CBTA6ERR…`). `base_token` is constructor-set with no setter, so
-  `take_onchain_snapshot` / balance-dependent distribution paths will fail.
-  Remediation = redeploy with correct `base_token` directly to the payout
-  multisig — see `docs/MULTISIG_MIGRATION.md` §3; update this table's payout
-  row once the new instance is live. Do not create distributions until resolved.
-- **Pending upgrade — crowdsale:** the deployed WASM still contains
-  `set_test_mode`/`is_test_mode`. They are removed in the current source
-  (post-T1 remediation); an owner-signed `upgrade()` is scheduled in
-  `docs/MULTISIG_MIGRATION.md` — record the new wasm hash in this table and
-  `docs/governance-log.md` once it lands.
+- **Payout redeployed 2026-12-08:** the original payout (`CDB4A75Y…`) had
+  `base_token` set to an account instead of the token contract. The current
+  instance `CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ` was
+  deployed directly to the payout multisig with `base_token = CBTA6ERR…`
+  (tx `ce6aee6c…`). The old instance is deprecated — do not create
+  distributions on it.
+- **Crowdsale upgraded 2026-12-07:** tx `33beb59f…` installed wasm
+  `70469cb976cabb293458cb6a067d3c2261e4f187c84235a9e59ad865846c2b4e`
+  (removes `set_test_mode`/`is_test_mode`). A further upgrade carrying the
+  December security-audit fixes is in preparation — record its wasm hash
+  here once it lands.
 - **Verification:** each ID/hash above is the actual on-chain executable — check
   with `stellar contract fetch --id <CONTRACT_ID> --network mainnet` and compare
   `sha256`, or read `get_owner` / `base_token` / `token_contract` views.
@@ -108,22 +118,31 @@ stellar contract invoke --id $CROWDSALE --network testnet --is-view -- \
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
   create_distribution --snapshot_ledger 550000 --payout_token $PAYOUT_TOKEN
 
-# Seed investors (≤200 per call; methods: claim | automatic | bank)
+# Seed investors (≤30 per call; methods: claim | automatic | bank)
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
   set_investor_balances --distribution_id 1 \
   --investors '["G...","G..."]' --balances '[1000, 2000]' \
   --methods '[{"claim": null}, {"automatic": null}]'
 
-# Fund the distribution pool (owner calls; funder co-signs)
+# Set the intended total (Setup only) and finalize the snapshot — the
+# expected_total must equal the recorded snapshot total (M-01)
+stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
+  set_total_distribution_amount --distribution_id 1 --amount 3000000
+stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
+  finalize_snapshot --distribution_id 1 --expected_total 3000
+
+# Fund the distribution pool (owner calls; funder co-signs). Funding must
+# cover the on-chain (claim+automatic) share before the Payout transition.
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
   fund_payout_token --funder $FUNDER --distribution_id 1 \
   --amount 3000000 --token $PAYOUT_TOKEN
 
-# Advance the state machine
+# Advance the state machine — compute is paginated (≤60 investors per call;
+# repeat until is_amounts_finalized)
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
   advance_distribution_state --distribution_id 1 --new_state '{"compute": null}'
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
-  compute_payout_amounts --distribution_id 1 --total_payout_amount 3000000
+  compute_payout_amounts --distribution_id 1 --count 60
 stellar contract invoke --id $PAYOUT --source owner --network testnet -- \
   advance_distribution_state --distribution_id 1 --new_state '{"payout": null}'
 
@@ -173,8 +192,9 @@ Each contract doc has a complete event index. Key monitoring/indexing notes:
   `Base` event and a contract event with the same first topic; crowdsale
   `pause`/`unpause` emit `paused`/`unpaused` twice (empty payload + timestamp).
   Indexers should treat `(contract_id, topic0)` as non-unique within a tx.
-- **`payout_marked_as_paid` is emitted for both Automatic transfers (real amount)
-  and Bank marks (`amount = 0`)** — distinguish by the investor's payout method.
+- **`payout_marked_as_paid` is emitted for both Automatic transfers and Bank
+  marks** — since the audit fix (I-01) both carry the investor's recorded
+  entitlement; distinguish the method via the investor's payout preference.
 - **Events are emitted via `publish()`**, not declared as SEP-48 `contractevent`
   types — meaning event-name matching in external monitors must key off the first
   topic symbol, and named-parameter access is unavailable (use indexed params).
@@ -200,6 +220,12 @@ contract invoke`/`simulateTransaction` previews errors without cost.
   price the raw payment amount in the asset's base units. Quotes always match
   executed amounts. (`calculate_tokens` still returns `0` instead of panicking
   on pricing failures.)
-- **Batch size** — payout investor batches > 200 entries revert; chunk client-side.
+- **Batch sizes** — per-operation limits (revert beyond): investor
+  registration ≤ 30/call, proportional compute ≤ 60/call (call repeatedly,
+  the cursor persists), automatic distribution ≤ 30/call, mark-paid ≤ 80/call,
+  manual amounts ≤ 50/call.
+- **Unclaimed payouts** — set a deadline with `set_payout_deadline` (Compute
+  or Payout); after it passes the owner can `expire_payout` per investor so a
+  single unresponsive claimer cannot block the Done transition.
 - **Persistent storage archival** — untouched persistent entries can archive after
   the TTL (~1M ledgers minimum on these keys). See `docs/DEPLOYMENT.md#state-archival`.

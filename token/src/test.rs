@@ -437,7 +437,7 @@ fn test_version() {
     let client = create_token_contract(&e, &admin, "Test Token", "TEST", 7, 1_000_000_0000000);
     
     // Verify contract version
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
 }
 
 // ========== Coverage Improvement Tests - Phase 2 ==========
@@ -981,7 +981,7 @@ fn test_version_and_metadata() {
     let client = create_token_contract(&e, &admin, "Test Token", "TEST", 7, 1_000_000_0000000);
     
     // Verify version
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
     
     // Verify name
     assert_eq!(client.name(), String::from_str(&e, "Test Token"));
@@ -1434,4 +1434,60 @@ fn test_whitelist_removal_deletes_key() {
     // Remove again and verify
     client.set_whitelist(&user, &false);
     assert!(!client.is_whitelisted(&user));
+}
+// ========== Audit regression tests (Dec 2026 report) ==========
+
+/// L-01: the constructor grants the owner a stored minter role and whitelist
+/// entry — on ownership transfer both move to the new owner, so a departed
+/// owner cannot keep minting.
+#[test]
+fn audit_l01_roles_move_with_ownership() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let owner = Address::generate(&e);
+    let new_owner = Address::generate(&e);
+    let client = create_token_contract(&e, &owner, "T", "T", 7, 100);
+
+    client.transfer_ownership(&new_owner, &1000);
+    client.accept_ownership();
+
+    assert!(!client.is_minter(&owner));
+    assert!(client.is_minter(&new_owner));
+    assert!(!client.is_whitelisted(&owner));
+    assert!(client.is_whitelisted(&new_owner));
+
+    // Old owner can no longer mint; the new owner can via the implicit role
+    assert!(client.try_mint(&owner, &owner, &10).is_err());
+    client.mint(&new_owner, &new_owner, &10);
+    assert_eq!(client.balance(&new_owner), 10);
+}
+
+/// L-07: the cap can only be raised, never lowered (documented invariant).
+#[test]
+fn audit_l07_cap_raise_only() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let owner = Address::generate(&e);
+    let client = create_token_contract(&e, &owner, "T", "T", 7, 100);
+
+    // Helper sets cap = initial_supply * 100 = 10_000, supply = 100
+    assert!(client.try_set_cap(&5_000).is_err()); // lowering rejected
+    assert!(client.try_set_cap(&10).is_err());    // below supply rejected
+    client.set_cap(&20_000);                      // raising works
+    assert_eq!(client.cap(), 20_000);
+}
+
+/// L-08: renouncing ownership is disabled — with every admin function
+/// owner-gated, a renounce (especially while paused) would freeze the
+/// contract permanently.
+#[test]
+fn audit_l08_renounce_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let owner = Address::generate(&e);
+    let client = create_token_contract(&e, &owner, "T", "T", 7, 100);
+
+    assert!(client.try_renounce_ownership().is_err());
+    client.pause(&owner);
+    assert!(client.try_renounce_ownership().is_err());
 }

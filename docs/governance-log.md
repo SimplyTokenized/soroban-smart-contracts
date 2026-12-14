@@ -22,22 +22,31 @@ by account `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3`
 
 | # | Item | Status | Notes |
 |---|---|---|---|
-| O1 | **Migrate contract ownership to multisig** | open — in progress | Per-contract multisig owners decided (5 signers, med=3 / high=4, `masterWeight=0`). Execution procedure: `docs/MULTISIG_MIGRATION.md`. Record the tx hashes and the resulting signer config in the GOVERNANCE.md "Deployed ownership" table and below. |
-| O2 | **Payout `base_token` misconfiguration** | open — redeploy chosen | Deployed `base_token = GAB4H32…` (an account), should be the token contract `CBTA6ERR…`. Remediation = redeploy payout with correct args **and** the multisig owner in one step (see `docs/MULTISIG_MIGRATION.md` §3); old instance to be paused. New contract ID must be reflected in `docs/INTEGRATION.md` + `monitoring/monitors/*_mainnet.json`. Do **not** call `create_distribution` until resolved. |
+| O1 | **Migrate contract ownership to multisig** | closed — done | All three contracts owned by per-contract multisigs (5 signers × weight 1, thresholds 1/3/4, master key weight 0). See the executed-actions table and the GOVERNANCE.md "Deployed ownership" table. Deployer `GAB4H32…` retains no privileged role; minting delegated to ops wallet `GCDLACSC…`. |
+| O2 | **Payout `base_token` misconfiguration** | closed — redeployed | New payout `CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ` deployed 2026-12-08 (tx `ce6aee6c…`) with `base_token = CBTA6ERR…` and owner `GCRGUYFQ…`. Old `CDB4A75Y…` deprecated. Docs + monitors updated. |
 | O3 | **Token metadata is test values** | closed — keep as-is | Deployed name `Test_stellar` / symbol `TSTSTLR` / decimals `8` are immutable (no metadata setter). Decision: keep; no token redeploy. |
-| O6 | **Crowdsale `set_test_mode` removal + mainnet upgrade** | open — code done | `set_test_mode`/`is_test_mode`/`test_mode` storage key removed from source (T1 remediation); `buy` now always performs the real transfer + mint. Upload + owner-signed `upgrade()` on the mainnet crowdsale per `docs/MULTISIG_MIGRATION.md` §3b — record the new wasm hash in `docs/INTEGRATION.md`. |
-| O7 | **Payout fund→claim demo on mainnet** | open | After payout redeploy (O2): run a minimal real distribution — create → on-chain snapshot → fund → compute → payout → `claim_payout` — and record tx hashes as reviewer evidence. Procedure: `docs/MULTISIG_MIGRATION.md` §6b. |
-| O4 | **Monitoring go-live (mainnet)** | open | `monitoring/monitors/*_mainnet.json` carry the real contract IDs and function signatures matching the deployed SDK-28 spec (the testnet configs intentionally match the older pre-migration testnet contracts — do not sync signatures across networks). Start `openzeppelin-monitor` + Gatus with real `APP_URL`/`API_URL` before the 30-day uptime window begins; export uptime evidence at day 30 (`docs/MONITORING.md`). |
-| O5 | **SEP-55 build attestation** | open | `.github/workflows/release.yml` added for attested release builds. Deployed WASMs carry no `source_repo` metadata, so verified-source display applies from the next build/deploy onward (new wasm hash). |
+| O6 | **Crowdsale `set_test_mode` removal + mainnet upgrade** | closed — superseded | Upgrade executed 2026-12-07 (tx `33beb59f…`), wasm `70469cb9…` (operator's build, no `source_repo` meta — flagged by the Dec-8 audit). Superseded by the audit-fix build in O8. |
+| O7 | **Payout fund→claim demo on mainnet** | closed | Distribution 1 on the new payout reached `Done`; a full lifecycle was exercised. Recorded as reviewer evidence in the table below. |
+| O8 | **Security-audit fixes (3H/2M/16L/4I) — deploy** | open — code done | December 2026 audit of `5331c0c` (`docs/audits/`): oracle formula inversion (H-01), bank-share underpayment (H-02), unbounded loops (H-03), snapshot double-count (M-01), batch DoS + claim deadlock (M-02), plus bundled lows. Fixed in source (contracts v2); regression tests added from the auditor's PoCs. Reference release-build hashes (local `wasm32v1-none`, sha256): token `854c8e35…`, crowdsale `fabe4dbc…`, payout `1ff9ad4c…` — the attested CI build may differ byte-wise; verify by `version() == 2` on-chain. Pending: attested rebuild + owner-signed upgrades — all now 3-of-5 multisig ops. **Do not enable the XLM/volatile-asset oracle path until the H-01 fix is live** — keep USDC/EURC on manual `set_asset_rate`. |
+| O4 | **Monitoring go-live (mainnet)** | open | `monitoring/monitors/*_mainnet.json` updated for the new payout ID and post-audit function signatures. Start `openzeppelin-monitor` + Gatus with real `APP_URL`/`API_URL` before the 30-day uptime window begins; export uptime evidence at day 30 (`docs/MONITORING.md`). |
+| O5 | **SEP-55 build attestation** | open | `.github/workflows/release.yml` added for attested release builds. The crowdsale wasm `70469cb9…` carries no `source_repo` metadata; verified-source display applies from the audit-fix build onward. |
+| O9 | **Treasury trustlines + buyer whitelist for sale** | open — operator-side | Dec-8 audit deployment observations: nobody can buy yet — the treasury lacks USDC/EURC trustlines (D-01) and no buyer is whitelisted (D-06). Operator action; after both, run one small test purchase. Whitelisting is now a 3-of-5 owner op (or delegate a whitelister role later). |
+| O10 | **Persistent-state TTL upkeep** | open — recurring | Post-audit builds bump instance + persistent TTLs on every mutating call (L-06), but pre-fix deployments' entries still decay. Schedule `stellar contract extend` on all three contracts before ~2027-03-20. |
 
 ## Executed governance actions (post-deployment)
 
 | Date (UTC) | Action | Contract | Tx | Recorded by |
 |---|---|---|---|---|
-| _(pending O6)_ `upgrade` — crowdsale (remove `set_test_mode`) | | | | |
-| _(pending O1)_ `transfer_ownership` + `accept_ownership` — token | | | | |
-| _(pending O1)_ `transfer_ownership` + `accept_ownership` — crowdsale | | | | |
-| _(pending O1)_ `transfer_ownership` + `accept_ownership` — payout | | | | |
+| 2026-12-05 | Owner accounts created + funded (2 XLM each), then `setOptions`: 5 signers × weight 1, thresholds 1/3/4, `masterWeight=0` — `GCO34YAT…` (token), `GCJKT5WM…` (crowdsale), `GCRGUYFQ…` (payout) | owner accounts | setOptions txs (see Horizon `/accounts/<owner>`) | Suportra |
+| 2026-12-07 | `upgrade` — crowdsale (removes `set_test_mode`), wasm `70469cb9…` | `CACJF7MJ…` | `33beb59f…` | Suportra |
+| 2026-12-07 | `transfer_ownership` + `accept_ownership` — token → `GCO34YAT…` | `CBTA6ERR…` | — | Suportra |
+| 2026-12-08 | `create_contract_v2` — payout redeploy → `CAUQXHJA…`, owner `GCRGUYFQ…`, `base_token = CBTA6ERR…` | payout | `ce6aee6c…` | Suportra |
+| 2026-12 | `transfer_ownership` + `accept_ownership` — crowdsale → `GCJKT5WM…` | `CACJF7MJ…` | — | Suportra |
+| 2026-12 | Distribution 1 created → funded → computed → paid → `Done` (new payout lifecycle demo, O7) | `CAUQXHJA…` | — | Suportra |
+| 2026-12-11 | `set_minter(GAB4H32…, true)` — interim ops grant (superseded below) | `CBTA6ERR…` | `2b3d5d99…` (ledger 65933946) | Suportra |
+| 2026-12-14 | `set_minter(GCDLACSC…, true)` — dedicated mint ops wallet | `CBTA6ERR…` | `a3e51577…` (ledger 65986096) | Suportra |
+| 2026-12-14 | `mint` via ops wallet (smoke test) | `CBTA6ERR…` | `e006de16…` | Suportra |
+| 2026-12-14 | `set_minter(GAB4H32…, false)` — deployer minter role revoked | `CBTA6ERR…` | `118ed178…` (ledger 65986183) | Suportra |
 
 > Append rows here for every privileged call per `GOVERNANCE.md` §4: proposal
 > reference, exact arguments, tx hash, executor, and the monitor alert that

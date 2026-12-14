@@ -88,10 +88,12 @@ fn test_full_lifecycle_buy_snapshot_distribute() {
         &0,
     );
     crowdsale.support_asset(&stablecoin.address, &true);
+    // Explicit 1:1 manual rate — there is no global-price fallback anymore
+    crowdsale.set_asset_rate(&stablecoin.address, &1, &1, &7);
 
     let payment = 50_000000i128; // 50 units at 7 decimals
     stablecoin_admin_client.mint(&buyer, &payment);
-    crowdsale.buy(&buyer, &stablecoin.address, &payment);
+    crowdsale.buy(&buyer, &stablecoin.address, &payment, &0);
 
     // Buyer received sale tokens 1:1, treasury received the stablecoin payment
     assert_eq!(token.balance(&buyer), payment);
@@ -120,8 +122,11 @@ fn test_full_lifecycle_buy_snapshot_distribute() {
     payout.fund_payout_token(&owner, &distribution_id, &(payout_amount + overfund), &token.address);
 
     payout.set_total_distribution_amount(&distribution_id, &payout_amount);
+    // Finalize the snapshot (M-01) before leaving Setup — recorded total is
+    // the buyer's balance; the owner mint below is excluded on purpose
+    payout.finalize_snapshot(&distribution_id, &payment);
     payout.advance_distribution_state(&distribution_id, &DistributionState::Compute);
-    payout.compute_payout_amounts(&distribution_id, &payout_amount);
+    payout.compute_payout_amounts(&distribution_id, &60);
     payout.advance_distribution_state(&distribution_id, &DistributionState::Payout);
 
     // Claim as the buyer — payout tokens land on the same balance since
@@ -160,21 +165,23 @@ fn test_buy_respects_whitelist_and_pause_across_contracts() {
     let start = e.ledger().timestamp();
     crowdsale.open_sale(&start, &(start + 10_000), &1, &1, &(i128::MAX / 2), &0);
     crowdsale.support_asset(&stablecoin_admin_client.address, &true);
+    // Explicit 1:1 manual rate — there is no global-price fallback anymore
+    crowdsale.set_asset_rate(&stablecoin_admin_client.address, &1, &1, &7);
 
     // Crowdsale whitelist required: unwhitelisted buyer must be rejected
     crowdsale.set_whitelist_required(&true);
     stablecoin_admin_client.mint(&buyer, &100_000000);
-    let result = crowdsale.try_buy(&buyer, &stablecoin_admin_client.address, &10_000000);
+    let result = crowdsale.try_buy(&buyer, &stablecoin_admin_client.address, &10_000000, &0);
     assert!(result.is_err());
 
     // Whitelist the buyer, then pause the crowdsale — buy must be rejected again
     crowdsale.set_whitelist(&buyer, &true);
     crowdsale.pause(&owner);
-    let result = crowdsale.try_buy(&buyer, &stablecoin_admin_client.address, &10_000000);
+    let result = crowdsale.try_buy(&buyer, &stablecoin_admin_client.address, &10_000000, &0);
     assert!(result.is_err());
 
     // Unpause and buy succeeds
     crowdsale.unpause(&owner);
-    crowdsale.buy(&buyer, &stablecoin_admin_client.address, &10_000000);
+    crowdsale.buy(&buyer, &stablecoin_admin_client.address, &10_000000, &0);
     assert_eq!(token.balance(&buyer), 10_000000);
 }

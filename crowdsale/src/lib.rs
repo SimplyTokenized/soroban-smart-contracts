@@ -3,15 +3,18 @@
 #[cfg(test)]
 extern crate std;
 
-use soroban_sdk::{contract, contractevent, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, Symbol};
+use soroban_sdk::{contract, contractevent, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, I256, IntoVal, MuxedAddress, String, Symbol};
 use stellar_access::ownable::{self as ownable, Ownable};
 use stellar_contract_utils::pausable::{self as pausable, Pausable};
 use stellar_contract_utils::upgradeable::{self as upgradeable, Upgradeable};
 use stellar_macros::{only_owner, when_not_paused};
 
 // TTL constants for persistent storage (ledger-based)
-const MIN_TTL: u32 = 1_000_000;
-const TARGET_TTL: u32 = 1_500_000;
+// Values chosen from live mainnet settings (min persistent TTL 2,073,600
+// ledgers, max entry TTL 3,110,400): extend when below ~2M, extend to the
+// maximum so entries need the fewest possible renewals.
+const MIN_TTL: u32 = 2_000_000;
+const TARGET_TTL: u32 = 3_110_400;
 
 // Storage keys
 const TOKEN_CONTRACT_KEY: &str = "token_contract";
@@ -27,7 +30,7 @@ const WHITELIST_REQUIRED_KEY: &str = "whitelist_required";
 const CONTRACT_VERSION_KEY: &str = "contract_version";
 
 // Contract version - increment on upgrades
-const CONTRACT_VERSION: u32 = 1;
+const CONTRACT_VERSION: u32 = 2;
 
 #[derive(Clone)]
 #[contracttype]
@@ -152,10 +155,19 @@ pub struct TreasuryUpdatedEvent {
     pub treasury: Address,
 }
 
-#[contractevent(topics = ["emergency_sale_reset"], data_format = "single-value")]
+#[contractevent(topics = ["emergency_sale_reset"], data_format = "vec")]
 #[derive(Clone)]
 pub struct EmergencySaleResetEvent {
     pub reset: bool,
+    pub reason: String,
+}
+
+#[contractevent(topics = ["user_cap_updated"], data_format = "single-value")]
+#[derive(Clone)]
+pub struct UserCapUpdated {
+    #[topic]
+    pub buyer: Address,
+    pub cap: i128,
 }
 
 #[contractevent(topics = ["tokens_purchased"], data_format = "vec")]
@@ -214,6 +226,15 @@ impl CrowdsaleContract {
         treasury: Address,
         whitelist_required: Option<bool>,
     ) {
+        // Validate inputs (L-12): the token contract must actually be a token
+        // and the treasury must not be this contract itself.
+        if treasury == e.current_contract_address() {
+            panic!("Treasury cannot be the contract itself");
+        }
+        token::Client::new(e, &token_contract).decimals();
+
+        Self::_bump_ttl(e);
+
         // Set ownership
         ownable::set_owner(e, &owner);
         
@@ -257,6 +278,7 @@ impl CrowdsaleContract {
         global_cap: i128,
         min_tokens_received: i128,
     ) {
+        Self::_bump_ttl(e);
         // Prevent mid-sale rewrites: check if tokens have already been sold
         let total_sold: i128 = e
             .storage()
@@ -330,6 +352,7 @@ impl CrowdsaleContract {
     /// Add or remove supported stablecoin asset (owner only)
     #[only_owner]
     pub fn support_asset(e: &Env, asset_contract: Address, enabled: bool) {
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .set(&DataKey::SupportedAsset(asset_contract.clone()), &enabled);
@@ -350,8 +373,17 @@ impl CrowdsaleContract {
         rate_denominator: i128,
         decimals: u32,
     ) {
+        Self::_bump_ttl(e);
         if rate_numerator <= 0 || rate_denominator <= 0 {
             panic!("Invalid rate");
+        }
+
+        // L-15: the decimals argument must match the payment token's real
+        // decimals, so a misconfigured rate is rejected here instead of
+        // mispricing every purchase by a power of ten.
+        let actual_decimals = token::Client::new(e, &asset_contract).decimals();
+        if decimals != actual_decimals {
+            panic!("Decimals mismatch with payment token");
         }
 
         let rate = AssetRate {
@@ -374,6 +406,7 @@ impl CrowdsaleContract {
     /// Remove rate for a specific asset (owner only)
     #[only_owner]
     pub fn remove_asset_rate(e: &Env, asset_contract: Address) {
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .remove(&DataKey::AssetRate(asset_contract.clone()));
@@ -393,6 +426,9 @@ impl CrowdsaleContract {
         oracle_address: Address,
         asset: Asset,
     ) {
+        // L-12: the payment asset must be a token contract
+        token::Client::new(e, &asset_contract).decimals();
+
         // Store oracle configuration
         e.storage()
             .persistent()
@@ -415,6 +451,7 @@ impl CrowdsaleContract {
     /// Revert an asset to manual rate mode (owner only)
     #[only_owner]
     pub fn set_asset_manual(e: &Env, asset_contract: Address) {
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .set(&DataKey::AssetRateSource(asset_contract.clone()), &RateSource::Manual);
@@ -429,6 +466,7 @@ impl CrowdsaleContract {
     /// Set whitelist status for buyer (owner only)
     #[only_owner]
     pub fn set_whitelist(e: &Env, buyer: Address, whitelisted: bool) {
+        Self::_bump_ttl(e);
         if whitelisted {
             e.storage()
                 .persistent()
@@ -449,6 +487,7 @@ impl CrowdsaleContract {
     /// Set whitelist requirement flag (owner only)
     #[only_owner]
     pub fn set_whitelist_required(e: &Env, required: bool) {
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), &required);
@@ -459,14 +498,28 @@ impl CrowdsaleContract {
     /// Set per-user contribution cap (owner only)
     #[only_owner]
     pub fn set_user_cap(e: &Env, buyer: Address, cap: i128) {
+        if cap < 0 {
+            panic!("Invalid cap: cannot be negative");
+        }
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .set(&DataKey::UserCap(buyer.clone()), &cap);
+
+        UserCapUpdated {
+            buyer: buyer.clone(),
+            cap,
+        }
+        .publish(e);
     }
 
     /// Update treasury address (owner only)
     #[only_owner]
     pub fn update_treasury(e: &Env, new_treasury: Address) {
+        if new_treasury == e.current_contract_address() {
+            panic!("Treasury cannot be the contract itself");
+        }
+        Self::_bump_ttl(e);
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, TREASURY_KEY.as_bytes()), &new_treasury);
@@ -478,23 +531,31 @@ impl CrowdsaleContract {
     }
 
     /// Emergency reset sale state (owner only, for recovery from bad state transitions)
-    /// WARNING: This should only be used in emergency situations to reset TOTAL_SOLD to 0
-    /// Use with caution as it affects the sale's progress tracking
+    /// WARNING: resetting TOTAL_SOLD to 0 lets the sale mint beyond the global
+    /// cap — the tokens already sold stay minted. Restricted to while the
+    /// contract is paused and requires a reason for the audit trail.
     #[only_owner]
-    pub fn emergency_reset_sale(e: &Env) {
+    pub fn emergency_reset_sale(e: &Env, reason: String) {
+        if !pausable::paused(e) {
+            panic!("Contract must be paused for emergency reset");
+        }
+        Self::_bump_ttl(e);
         // Reset TOTAL_SOLD to 0
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, TOTAL_SOLD_KEY.as_bytes()), &0i128);
 
         // Emit event for audit trail
-        EmergencySaleResetEvent { reset: true }.publish(e);
+        EmergencySaleResetEvent { reset: true, reason }.publish(e);
     }
 
-    /// Main buy function - purchase tokens with supported stablecoin
+    /// Main buy function - purchase tokens with supported stablecoin.
+    /// min_tokens_out gives the buyer per-trade slippage protection against
+    /// rate/oracle changes between quote and execution.
     #[when_not_paused]
-    pub fn buy(e: &Env, buyer: Address, asset_contract: Address, amount: i128) {
+    pub fn buy(e: &Env, buyer: Address, asset_contract: Address, amount: i128, min_tokens_out: i128) {
         buyer.require_auth();
+        Self::_bump_ttl(e);
         
         // Check sale timing
         let current_time = e.ledger().timestamp();
@@ -556,6 +617,11 @@ impl CrowdsaleContract {
 
         if tokens <= 0 {
             panic!("Invalid token amount");
+        }
+
+        // Buyer-side slippage protection (L-14)
+        if tokens < min_tokens_out {
+            panic!("Below buyer minimum tokens");
         }
 
         // Check minimum tokens received
@@ -652,7 +718,10 @@ impl CrowdsaleContract {
     }
 
     /// Shared token pricing for buy() and calculate_tokens().
-    /// Operates on the raw payment amount in the payment asset's base units.
+    /// payment_amount is in the payment asset's base units and is normalized
+    /// to the sale token's decimals before any rate is applied, so every
+    /// configured rate means "tokens per whole payment unit" (H-01, L-15).
+    /// Arithmetic runs through I256 to avoid overflow (L-10).
     /// Returns Err(msg) for every configuration/oracle failure so callers can
     /// choose between panicking (buy) and returning 0 (quote view).
     fn _compute_tokens(
@@ -660,6 +729,22 @@ impl CrowdsaleContract {
         asset_contract: &Address,
         payment_amount: i128,
     ) -> Result<i128, &'static str> {
+        // Normalize the payment amount to the sale token's decimals
+        let token_contract: Address = e.storage().persistent()
+            .get(&Bytes::from_slice(e, TOKEN_CONTRACT_KEY.as_bytes()))
+            .ok_or("Token contract not set")?;
+        let sale_decimals = token::Client::new(e, &token_contract).decimals();
+        let payment_decimals = token::Client::new(e, asset_contract).decimals();
+        if payment_decimals > 38 || sale_decimals > 38 {
+            return Err("Token decimals too large");
+        }
+        let amount_i256 = I256::from_i128(e, payment_amount);
+        let normalized = if payment_decimals <= sale_decimals {
+            amount_i256.mul(&I256::from_i128(e, 10i128.pow(sale_decimals - payment_decimals)))
+        } else {
+            amount_i256.div(&I256::from_i128(e, 10i128.pow(payment_decimals - sale_decimals)))
+        };
+
         match e.storage().persistent().get::<DataKey, RateSource>(
             &DataKey::AssetRateSource(asset_contract.clone())
         ) {
@@ -681,13 +766,17 @@ impl CrowdsaleContract {
 
                 let oracle_price = price_data.price;
 
-                // Staleness check: reject prices older than 1 hour (3600 seconds)
+                // Staleness check: reject future timestamps and prices older
+                // than 1 hour (3600 seconds)
                 let current_time = e.ledger().timestamp();
-                if current_time.saturating_sub(price_data.timestamp) > 3600 {
+                if price_data.timestamp > current_time {
+                    return Err("Oracle price timestamp in the future");
+                }
+                if current_time - price_data.timestamp > 3600 {
                     return Err("Oracle price too stale");
                 }
 
-                // Zero price check before division
+                // Zero price check before multiplication
                 if oracle_price <= 0 {
                     return Err("Invalid oracle price: must be positive");
                 }
@@ -700,14 +789,8 @@ impl CrowdsaleContract {
                     return Err("Oracle decimals too large");
                 }
 
-                // Convert payment amount to base currency using correct SEP-40 formula
-                // base_amount = (amount * 10^oracle_decimals) / oracle_price
-                let base_amount = payment_amount
-                    .checked_mul(10i128.pow(oracle_decimals))
-                    .ok_or("Oracle amount overflow")?
-                    / oracle_price;
-
-                // Apply fixed offering price (price_num/price_den) to calculate tokens
+                // Fixed offering price (tokens per unit of the oracle's base
+                // currency, in whole-unit terms after normalization)
                 let price_num: i128 = e.storage().persistent()
                     .get(&Bytes::from_slice(e, PRICE_NUM_KEY.as_bytes()))
                     .ok_or("Sale price not configured")?;
@@ -715,36 +798,35 @@ impl CrowdsaleContract {
                     .get(&Bytes::from_slice(e, PRICE_DEN_KEY.as_bytes()))
                     .ok_or("Sale price not configured")?;
 
-                if price_den <= 0 {
+                if price_num <= 0 || price_den <= 0 {
                     return Err("Sale price not configured");
                 }
 
-                Ok((base_amount * price_num) / price_den)
+                // SEP-40 returns the price of the payment asset in the base
+                // currency. Correct conversion (H-01):
+                // tokens = amount * price * price_num / (10^decimals * price_den)
+                let tokens = normalized
+                    .mul(&I256::from_i128(e, oracle_price))
+                    .mul(&I256::from_i128(e, price_num))
+                    .div(&I256::from_i128(e, 10i128.pow(oracle_decimals)))
+                    .div(&I256::from_i128(e, price_den));
+                tokens.to_i128().ok_or("Token amount overflow")
             },
             Some(RateSource::Manual) | None => {
-                // Use manual rate (default behavior)
-                if let Some(asset_rate) = e.storage().persistent()
+                // Every supported asset needs an explicit rate — there is no
+                // global-price fallback, so a missing configuration fails
+                // loudly instead of mispricing (L-15).
+                let asset_rate = e.storage().persistent()
                     .get::<DataKey, AssetRate>(&DataKey::AssetRate(asset_contract.clone()))
-                {
-                    if asset_rate.rate_denominator <= 0 {
-                        return Err("Invalid asset rate");
-                    }
-                    Ok((payment_amount * asset_rate.rate_numerator) / asset_rate.rate_denominator)
-                } else {
-                    // Fallback to global price
-                    let price_num: i128 = e.storage().persistent()
-                        .get(&Bytes::from_slice(e, PRICE_NUM_KEY.as_bytes()))
-                        .unwrap_or(0i128);
-                    let price_den: i128 = e.storage().persistent()
-                        .get(&Bytes::from_slice(e, PRICE_DEN_KEY.as_bytes()))
-                        .unwrap_or(1i128);
+                    .ok_or("Asset rate not configured")?;
 
-                    if price_num <= 0 || price_den <= 0 {
-                        return Err("Price not configured");
-                    }
-
-                    Ok((payment_amount * price_num) / price_den)
+                if asset_rate.rate_numerator <= 0 || asset_rate.rate_denominator <= 0 {
+                    return Err("Invalid asset rate");
                 }
+                let tokens = normalized
+                    .mul(&I256::from_i128(e, asset_rate.rate_numerator))
+                    .div(&I256::from_i128(e, asset_rate.rate_denominator));
+                tokens.to_i128().ok_or("Token amount overflow")
             }
         }
     }
@@ -819,11 +901,22 @@ impl CrowdsaleContract {
     }
 
     /// Get contract version for upgrade tracking
+    /// Returns the greater of the stored version and this build's version so
+    /// upgraded contracts report the running code's version.
     pub fn version(e: &Env) -> u32 {
-        e.storage()
+        let stored: u32 = e
+            .storage()
             .persistent()
             .get(&Bytes::from_slice(e, CONTRACT_VERSION_KEY.as_bytes()))
-            .unwrap_or(CONTRACT_VERSION)
+            .unwrap_or(0);
+        stored.max(CONTRACT_VERSION)
+    }
+
+    /// Extend the contract instance (and WASM code) TTL plus this call's TTL.
+    /// Called from every state-changing entry point so normal operation keeps
+    /// the contract alive.
+    fn _bump_ttl(e: &Env) {
+        e.storage().instance().extend_ttl(MIN_TTL, TARGET_TTL);
     }
 
     pub fn is_asset_supported(e: &Env, asset_contract: Address) -> bool {
@@ -872,11 +965,19 @@ impl CrowdsaleContract {
     }
 
     /// Calculate tokens for a given payment amount using the asset's rate.
-    /// Uses the exact same pricing as buy() (raw payment amount in base units),
-    /// so quotes always match executed amounts. Returns 0 instead of panicking
-    /// on any pricing failure.
+    /// Uses the exact same pricing as buy(), so quotes always match executed
+    /// amounts. Returns 0 instead of panicking on any pricing failure, and for
+    /// assets the sale does not accept.
     pub fn calculate_tokens(e: &Env, asset_contract: Address, payment_amount: i128) -> i128 {
         if payment_amount <= 0 {
+            return 0i128;
+        }
+        let asset_enabled: bool = e
+            .storage()
+            .persistent()
+            .get(&DataKey::SupportedAsset(asset_contract.clone()))
+            .unwrap_or(false);
+        if !asset_enabled {
             return 0i128;
         }
 
@@ -910,11 +1011,13 @@ impl CrowdsaleContract {
 impl Pausable for CrowdsaleContract {
     #[only_owner]
     fn pause(e: &Env, _caller: Address) {
+        Self::_bump_ttl(e);
         pausable::pause(e);
     }
 
     #[only_owner]
     fn unpause(e: &Env, _caller: Address) {
+        Self::_bump_ttl(e);
         pausable::unpause(e);
     }
 }
@@ -923,7 +1026,14 @@ impl Pausable for CrowdsaleContract {
 // ─── Ownable Implementation ──────────────────────────────────────────────────
 //
 #[contractimpl(contracttrait)]
-impl Ownable for CrowdsaleContract {}
+impl Ownable for CrowdsaleContract {
+    /// Renouncing ownership is disabled: with every admin function owner-gated,
+    /// a renounce would freeze admin operations (including unpause/upgrade)
+    /// permanently.
+    fn renounce_ownership(_e: &Env) {
+        panic!("Renouncing ownership is disabled");
+    }
+}
 
 //
 // ─── Upgradeable Implementation ──────────────────────────────────────────────

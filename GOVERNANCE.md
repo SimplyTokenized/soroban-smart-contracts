@@ -74,24 +74,29 @@ Current on-chain state (`get_owner()` on each contract):
 
 | Contract | Contract ID | Owner account | Owner signer config |
 |---|---|---|---|
-| Token | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
-| Crowdsale | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
-| Payout | `CDB4A75YTXE6MGSO7Z4F4URQSEQCRYIPJSIUGE4Q5XBBYR5IHUCHPRHQ` | `GAB4H32S6QSXQMER33DUL6CFTBXX67ZLNKYL6K7JBMEDYU6SHQKFCVH3` | single signer (master key, weight 1), thresholds 0/0/0 |
+| Token | `CBTA6ERRJ6EA7PVESEACIANPNEJR7MG3H6AGX3B7D56NGSF5GUIC5YFO` | `GCO34YATO6FGAEOVWJGMHJAZG7R2SXHN22LH7625T7Z3GVEN4WZYGZVD` | 5 signers × weight 1, master key weight 0, thresholds 1/3/4 |
+| Crowdsale | `CACJF7MJ4UME642TCKZEVC6XF7I4T3ZRHAUEFUGULMEK6IQ4G32ELERL` | `GCJKT5WMXSMOCK523D65OAWE5JCTIKGMSKTDFHWOUONK54N7ZFV6WQ46` | 5 signers × weight 1, master key weight 0, thresholds 1/3/4 |
+| Payout | `CAUQXHJAHF2PENVUHOKATGCC7UYUPJIYX62VTUUKAM7VRPBAJ5HQKTDJ` | `GCRGUYFQHKL2ZRMFR2KXHKJ4AEE3T3LUDYH2VDM6SJNOJMYQVA324L4D` | 5 signers × weight 1, master key weight 0, thresholds 1/3/4 |
 
-**Status:** all three contracts are owned by the single-signature deployer
-account. Migration to multisig owner accounts (per the structure above) is an
-open action — tracked in `docs/governance-log.md`. Target signer configuration
-to be filled in when the owner accounts are provisioned:
+**Status:** migration complete (December 2026) — all three contracts are owned
+by per-contract multisig accounts. The deployer `GAB4H32…` retains no
+privileged role; day-to-day minting is delegated to a dedicated operations
+wallet `GCDLACSC6JTUVN34DRHCL5QJULJLK2H6RHPK5YUB65ME5KLYZEESGP57`
+(minter role only). Transaction hashes: `docs/governance-log.md`.
 
-| Contract | Owner multisig account | Signers | Thresholds (low/med/high) |
-|---|---|---|---|
-| Token | `<TOKEN_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
-| Crowdsale | `<CROWDSALE_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
-| Payout | `<PAYOUT_OWNER_MSIG>` | `<n>` | `<low>/<med>/<high>` |
+All three owner accounts share the same 5-signer set, each at weight 1:
 
-Signer public keys are recorded here and in the governance log once the
-`transfer_ownership` → `accept_ownership` pairs execute; they are publicly
-verifiable on Horizon at `/accounts/<owner>`.
+| Signer | Public key |
+|---|---|
+| Primary operational signer | `GCZELN5TDHJUSWS5ELYBSFHKPJFOZ3JTKAC2NQHBEYO255ZAMDEAUCBG` |
+| Secondary operational signer | `GBFQHRN3CGR43S6Q5AGRSRCSZYHD57AWQ625AHYMWAACJUZROHISPQKJ` |
+| Administrator / governance signer | `GDE2FPANZWM7I3YMLIYPEYG45EI4FDG53SNDULOXD7BJACGQUXGLUTKT` |
+| Backup operational signer | `GBHIARNTKNHPCGHH73CYDS2D4A6E2KXX7QHBS34P6VP2PO7NHOGQ6SYV` |
+| Cold / break-glass recovery signer | `GDTFKPYKA6BAHS26FARFUPMHLAB5AL4OD2MFZ3VGUVPRERZQ43DAGOO5` |
+
+Signer public keys are publicly verifiable on Horizon at
+`/accounts/<owner>`; medium threshold 3 satisfies the ≥2-independent-operational
++ cold requirement (no single individual holds quorum).
 
 Testnet contracts are owned by `GAMH2E5HT6RWOJPCVKXLWG24M5MLGIZK7EAX5CHKIDLRCEYCQASISKO3`
 (single-sig testnet deployer; testnet does not require production multisig).

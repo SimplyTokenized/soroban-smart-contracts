@@ -24,7 +24,7 @@ fn create_sale_token<'a>(e: &Env, owner: &Address) -> ::token::TokenContractClie
         &i128::MAX,
         &String::from_str(e, "SaleToken"),
         &String::from_str(e, "SALE"),
-        &8u32,
+        &7u32,
         None::<bool>,
     ));
     ::token::TokenContractClient::new(e, &contract_id)
@@ -122,6 +122,7 @@ fn test_whitelist_and_buy() {
     let stablecoin_admin = Address::generate(&e);
     let stablecoin = create_token_contract(&e, &stablecoin_admin);
     client.support_asset(&stablecoin.address, &true);
+    client.set_asset_rate(&stablecoin.address, &1_000_000, &1_000_000, &7);  // 1:1
     
     
     // Use stablecoin_admin as buyer since they have admin privileges on the Stellar Asset contract
@@ -134,7 +135,7 @@ fn test_whitelist_and_buy() {
     // Buy tokens
     let buy_amount = 50_000000;  // 50 stablecoins
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &buy_amount);
+    client.buy(&buyer, &stablecoin.address, &buy_amount, &0);
     
     // Verify tokens were allocated
     let allocation = client.user_allocation(&buyer);
@@ -168,7 +169,7 @@ fn test_buy_before_sale_starts() {
     let buyer = Address::generate(&e);
     let stablecoin = create_token_contract(&e, &Address::generate(&e));
     client.support_asset(&stablecoin.address, &true);
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
 }
 
 
@@ -188,14 +189,14 @@ fn test_set_and_get_asset_rate() {
     client.set_asset_rate(&stablecoin.address,
         &2_000_000,  // 2 tokens per 1 stablecoin
         &1_000_000,
-        &6,  // 6 decimals
+        &7,  // SAC is 7 decimals
     );
 
     // Verify rate was set
     let rate = client.get_asset_rate(&stablecoin.address);
     assert_eq!(rate.rate_numerator, 2_000_000);
     assert_eq!(rate.rate_denominator, 1_000_000);
-    assert_eq!(rate.decimals, 6);
+    assert_eq!(rate.decimals, 7);
 
     // Verify has_asset_rate
     assert_eq!(client.has_asset_rate(&stablecoin.address), true);
@@ -214,10 +215,11 @@ fn test_calculate_tokens() {
     let stablecoin = create_token_contract(&e, &admin);
 
     // Set asset rate: 2 tokens per 1 stablecoin
+    client.support_asset(&stablecoin.address, &true);
     client.set_asset_rate(&stablecoin.address,
         &2_000_000,
         &1_000_000,
-        &6,
+        &7,
     );
 
     // Calculate tokens for 50 stablecoins
@@ -261,7 +263,7 @@ fn test_buy_with_per_asset_rate() {
     client.set_asset_rate(&stablecoin.address,
         &2_000_000,  // 2 tokens per 1 stablecoin
         &1_000_000,
-        &6,
+        &7,
     );
 
 
@@ -273,7 +275,7 @@ fn test_buy_with_per_asset_rate() {
     // Buy tokens - should use per-asset rate (2:1)
     let buy_amount = 50_000000;  // 50 stablecoins
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &buy_amount);
+    client.buy(&buyer, &stablecoin.address, &buy_amount, &0);
 
     // Verify tokens were allocated using per-asset rate (should get 100 tokens)
     let allocation = client.user_allocation(&buyer);
@@ -281,7 +283,7 @@ fn test_buy_with_per_asset_rate() {
 }
 
 #[test]
-fn test_buy_fallback_to_global_price() {
+fn test_buy_requires_rate_without_fallback() {
     let e = Env::default();
     e.mock_all_auths();
 
@@ -311,12 +313,17 @@ fn test_buy_fallback_to_global_price() {
     client.set_whitelist(&buyer, &true);
     client.set_user_cap(&buyer, &100_000000);
 
-    // Buy tokens - should fall back to global price (1:1)
+    // Buy without a configured rate must fail — there is no global-price
+    // fallback (L-15)
     let buy_amount = 50_000000;  // 50 stablecoins
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &buy_amount);
+    let rejected = client.try_buy(&buyer, &stablecoin.address, &buy_amount, &0);
+    assert!(rejected.is_err());
 
-    // Verify tokens were allocated using global price (should get 50 tokens)
+    // After configuring a 1:1 rate the purchase succeeds
+    client.set_asset_rate(&stablecoin.address, &1_000_000, &1_000_000, &7);
+    client.buy(&buyer, &stablecoin.address, &buy_amount, &0);
+
     let allocation = client.user_allocation(&buyer);
     assert_eq!(allocation, 50_000000);
 }
@@ -337,7 +344,7 @@ fn test_remove_asset_rate() {
     client.set_asset_rate(&stablecoin.address,
         &2_000_000,
         &1_000_000,
-        &6,
+        &7,
     );
 
     // Verify rate exists
@@ -437,7 +444,7 @@ fn test_set_invalid_asset_rate() {
     client.set_asset_rate(&stablecoin.address,
         &0,
         &1_000_000,
-        &6,
+        &7,
     );
 }
 
@@ -467,7 +474,7 @@ fn test_buy_not_whitelisted() {
     client.support_asset(&stablecoin.address, &true);
     // Enable whitelist requirement for this test
     client.set_whitelist_required(&true);
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
 }
 
 #[test]
@@ -602,6 +609,7 @@ fn test_buy_without_whitelist_when_disabled() {
     let stablecoin_admin = Address::generate(&e);
     let stablecoin = create_token_contract(&e, &stablecoin_admin);
     client.support_asset(&stablecoin.address, &true);
+    client.set_asset_rate(&stablecoin.address, &1_000_000, &1_000_000, &7);  // 1:1
     
     // Disable whitelist requirement
     client.set_whitelist_required(&false);
@@ -614,7 +622,7 @@ fn test_buy_without_whitelist_when_disabled() {
     // Buy tokens - should succeed even though not whitelisted
     let buy_amount = 50_000000;  // 50 stablecoins
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &buy_amount);
+    client.buy(&buyer, &stablecoin.address, &buy_amount, &0);
     
     // Verify tokens were allocated
     let allocation = client.user_allocation(&buyer);
@@ -655,7 +663,7 @@ fn test_buy_fails_with_whitelist_enabled() {
     let buyer = Address::generate(&e);
     
     // Try to buy tokens - should fail because not whitelisted
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
 }
 
 #[test]
@@ -737,7 +745,7 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
     client.set_asset_rate(&stablecoin.address,
         &2_000_000,
         &1_000_000,
-        &6,
+        &7,
     );
     
     
@@ -752,7 +760,7 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
     
     // Buy tokens
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &payment_amount);
+    client.buy(&buyer, &stablecoin.address, &payment_amount, &0);
     
     // Verify calculate_tokens() matches buy() in Manual mode
     assert_eq!(calculated, 100_000000);
@@ -760,7 +768,7 @@ fn test_calculate_tokens_matches_buy_manual_mode() {
 }
 
 #[test]
-fn test_calculate_tokens_manual_mode_fallback() {
+fn test_calculate_tokens_manual_mode_no_fallback() {
     let e = Env::default();
     e.mock_all_auths();
     
@@ -783,12 +791,11 @@ fn test_calculate_tokens_manual_mode_fallback() {
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
     
-    // Calculate tokens for 50 stablecoins (should use global price)
+    // Supported asset without a configured rate quotes 0 — no global-price
+    // fallback (L-15)
     let payment_amount = 50_000000;
     let calculated = client.calculate_tokens(&stablecoin.address, &payment_amount);
-    
-    // Verify it uses global price (1:1)
-    assert_eq!(calculated, 50_000000);
+    assert_eq!(calculated, 0);
 }
 
 // ========== Adversarial Test Suites ==========
@@ -890,7 +897,7 @@ fn test_get_asset_rate_source_manual() {
     // Set manual rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     // Verify rate source is Manual
     let rate_source = client.get_asset_rate_source(&stablecoin.address);
@@ -907,7 +914,7 @@ fn test_version() {
     let client = create_crowdsale_contract(&e, &token.address);
     
     // Verify contract version
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
 }
 
 #[test]
@@ -960,7 +967,7 @@ fn test_has_asset_rate() {
     assert!(!client.has_asset_rate(&stablecoin.address));
     
     // Set rate
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     // Now has rate
     assert!(client.has_asset_rate(&stablecoin.address));
@@ -1214,12 +1221,12 @@ fn test_total_sold() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     // Verify total_sold increased
     let total = client.total_sold();
@@ -1253,7 +1260,7 @@ fn test_buy_insufficient_payment() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     
     let buyer = Address::generate(&e);
@@ -1261,7 +1268,7 @@ fn test_buy_insufficient_payment() {
     // Try to buy with very small amount that results in less than min_tokens_received
     // This should panic with "Below minimum tokens"
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &1);
+    client.buy(&buyer, &stablecoin.address, &1, &0);
 }
 
 #[test]
@@ -1289,17 +1296,17 @@ fn test_buy_over_global_cap() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     
     let buyer = Address::generate(&e);
     
     // Buy up to the cap
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
     
     // Try to buy more (should panic with "Exceeds global cap")
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
 }
 
 #[test]
@@ -1327,11 +1334,11 @@ fn test_open_sale_after_tokens_sold() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     // Try to reopen sale (should panic)
     client.open_sale(&start_time,
@@ -1367,18 +1374,19 @@ fn test_emergency_reset_sale() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     // Verify total_sold increased
     let total_before = client.total_sold();
     assert!(total_before > 0);
     
-    // Emergency reset sale
-    client.emergency_reset_sale();
+    // Emergency reset sale (requires paused contract)
+    client.pause(&Address::generate(&e));
+    client.emergency_reset_sale(&String::from_str(&e, "test reset"));
     
     // Verify total_sold reset to 0
     assert_eq!(client.total_sold(), 0);
@@ -1411,7 +1419,7 @@ fn test_user_cap_enforcement() {
     // Support asset and set rate
     let stablecoin = create_token_contract(&e, &admin);
     client.support_asset(&stablecoin.address, &true);
-    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &6);
+    client.set_asset_rate(&stablecoin.address, &2_000_000, &1_000_000, &7);
     
     // Set user cap
     let buyer = Address::generate(&e);
@@ -1420,7 +1428,7 @@ fn test_user_cap_enforcement() {
     
     // Buy up to the cap (should panic with "Exceeds user cap")
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &50_000000);
+    client.buy(&buyer, &stablecoin.address, &50_000000, &0);
 }
 
 #[test]
@@ -1453,7 +1461,7 @@ fn test_unsupported_asset_buy() {
     
     // Try to buy with unsupported asset (should panic with "Asset not supported")
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
 }
 
 // ========== Coverage Improvement Tests - Phase 9 ==========
@@ -1554,9 +1562,10 @@ fn test_asset_without_rate() {
     
     let buyer = Address::generate(&e);
     
-    // Try to buy without rate set (should use global price)
+    // Buy without a configured rate must fail — no global-price fallback (L-15)
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    let rejected = client.try_buy(&buyer, &stablecoin.address, &100_0000000, &0);
+    assert!(rejected.is_err());
 }
 
 // ========== Phase 10: Targeted tests for uncovered lines ==========
@@ -1584,7 +1593,7 @@ fn test_buy_without_sale_configured() {
     
     // Should panic - sale not configured
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
 }
 
 #[test]
@@ -1664,8 +1673,9 @@ fn test_emergency_reset_sale_verify_state() {
     // Verify total_sold is 0 initially
     assert_eq!(client.total_sold(), 0);
     
-    // Emergency reset
-    client.emergency_reset_sale();
+    // Emergency reset (requires paused contract)
+    client.pause(&Address::generate(&e));
+    client.emergency_reset_sale(&String::from_str(&e, "test reset"));
     
     // Verify total_sold is still 0 after reset
     assert_eq!(client.total_sold(), 0);
@@ -1937,7 +1947,7 @@ fn test_oracle_buy_success_with_stellar_asset() {
     // Buy with oracle path using Stellar asset type
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     assert!(client.total_sold() > 0);
 }
@@ -1966,7 +1976,7 @@ fn test_oracle_buy_success() {
     // Buy with oracle path - should succeed
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     // Verify tokens were sold
     assert!(client.total_sold() > 0);
@@ -1995,10 +2005,11 @@ fn test_oracle_calculate_tokens_custom_decimals() {
     // Set custom oracle decimals
     let mock_client = MockOracleClient::new(&e, &oracle_addr);
     mock_client.set_decimals(&18);
+    mock_client.set_price(&1_000_000_000_000_000_000, &e.ledger().timestamp());  // $1.00
     
-    // Calculate with 18 oracle decimals
+    // Calculate with 18 oracle decimals: 100 units at $1 -> 100 tokens (7dp)
     let result = client.calculate_tokens(&stablecoin.address, &100_0000000);
-    assert!(result > 0);
+    assert_eq!(result, 100_0000000);
 }
 
 #[test]
@@ -2065,7 +2076,7 @@ fn test_oracle_buy_with_manual_rate_fallback() {
     // Buy with manual rate (not oracle)
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
     
     assert!(client.total_sold() > 0);
 }
@@ -2191,10 +2202,11 @@ fn test_calculate_tokens_exact_18_decimals() {
     // Register mock token with 18 decimals
     let mock_token_addr = e.register(mock_token::MockTokenCustomDec, (&18u32,));
     client.support_asset(&mock_token_addr, &true);
+    client.set_asset_rate(&mock_token_addr, &1_000_000, &1_000_000, &18);
     
-    // Calculate tokens - exercises payment_decimals == 18 path (line 825)
-    let result = client.calculate_tokens(&mock_token_addr, &100_0000000);
-    assert!(result > 0);
+    // 100 units of an 18-decimal token at 1:1 -> 100 tokens (normalized to 7dp)
+    let result = client.calculate_tokens(&mock_token_addr, &100_000000000000000000);
+    assert_eq!(result, 100_0000000);
 }
 
 #[test]
@@ -2213,10 +2225,11 @@ fn test_calculate_tokens_20_decimals() {
     // Register mock token with 20 decimals (> 18)
     let mock_token_addr = e.register(mock_token::MockTokenCustomDec, (&20u32,));
     client.support_asset(&mock_token_addr, &true);
+    client.set_asset_rate(&mock_token_addr, &1_000_000, &1_000_000, &20);
     
-    // Calculate tokens - exercises payment_decimals > 18 path (lines 822-823)
-    let result = client.calculate_tokens(&mock_token_addr, &100_0000000_000000000000);
-    assert!(result > 0);
+    // 100 units of a 20-decimal token at 1:1 -> 100 tokens (normalized to 7dp)
+    let result = client.calculate_tokens(&mock_token_addr, &100_00000000000000000000);
+    assert_eq!(result, 100_0000000);
 }
 
 // ========== Phase 13: Defensive guard tests via test-only helpers ==========
@@ -2294,7 +2307,7 @@ fn test_buy_oracle_no_address() {
     // buy() should panic with "Oracle address not configured" (line 501)
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
 }
 
 #[test]
@@ -2322,7 +2335,7 @@ fn test_buy_oracle_no_asset_code() {
     // buy() should panic with "Oracle asset not configured" (line 505)
     let buyer = Address::generate(&e);
     stablecoin.mint(&buyer, &10_000_000_0000000);
-    client.buy(&buyer, &stablecoin.address, &100_0000000);
+    client.buy(&buyer, &stablecoin.address, &100_0000000, &0);
 }
 
 // ========== Adversarial Test Suites (D1.4) ==========
@@ -2359,4 +2372,126 @@ fn test_calculate_tokens_8_and_12_decimals() {
     client.set_asset_rate(&mock_12, &1_000_000, &1_000_000, &12);
     let result_12 = client.calculate_tokens(&mock_12, &100_000000000000);
     assert!(result_12 > 0, "12-decimal token should produce tokens");
+}
+// ========== Audit regression tests (Dec 2026 report) ==========
+
+/// H-01: the oracle formula must multiply the payment by the oracle price —
+/// 100 units of a $0.10 asset buys 10 tokens at 1 token/USD, not ~660.
+/// Sweeps several price levels to pin the direction of the formula.
+#[test]
+fn audit_h01_oracle_price_sweep() {
+    for price in [10_000_000i128, 1_000_000, 100_000_000, 20_000_000] {
+        let e = Env::default();
+        e.mock_all_auths();
+        let admin = Address::generate(&e);
+        let token = create_token_contract(&e, &admin);
+        let client = create_crowdsale_contract(&e, &token.address);
+        let start = e.ledger().timestamp();
+        // 1 token per 1 unit of the oracle's base currency
+        client.open_sale(&start, &(start + 10000), &1, &1, &i128::MAX, &0);
+        let pay = create_token_contract(&e, &admin);
+        client.support_asset(&pay.address, &true);
+        let oracle = create_mock_oracle(&e);
+        client.set_asset_oracle(&pay.address, &oracle, &Asset::Stellar(pay.address.clone()));
+        MockOracleClient::new(&e, &oracle).set_price(&price, &e.ledger().timestamp());
+
+        // 100 units at 7 dp -> 100 * price tokens
+        let expected = 100_0000000i128 * price / 10_000_000;
+        assert_eq!(client.calculate_tokens(&pay.address, &100_0000000), expected);
+    }
+}
+
+/// L-15: the payment token's decimals are normalized to the sale token's, and
+/// `set_asset_rate` rejects a decimals argument that doesn't match the
+/// payment token's real decimals.
+#[test]
+fn audit_l15_decimals_normalization() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    // 8-decimal sale token (like the deployed SIMT)
+    let sale_id = e.register(::token::TokenContract, (
+        &admin,
+        &i128::MAX,
+        &String::from_str(&e, "SaleToken"),
+        &String::from_str(&e, "SALE"),
+        &8u32,
+        None::<bool>,
+    ));
+    let client = create_crowdsale_contract(&e, &sale_id);
+    let start = e.ledger().timestamp();
+    client.open_sale(&start, &(start + 10000), &1, &1, &i128::MAX, &0);
+
+    let usdc = create_token_contract(&e, &admin); // SAC, 7 decimals
+    client.support_asset(&usdc.address, &true);
+
+    // A decimals argument that doesn't match the payment token is rejected
+    assert!(client.try_set_asset_rate(&usdc.address, &1, &1, &8).is_err());
+
+    // 1 USDC = 1 SALE -> 100 USDC (7 dp) must buy 100 SALE (8 dp)
+    client.set_asset_rate(&usdc.address, &1, &1, &7);
+    assert_eq!(client.calculate_tokens(&usdc.address, &100_0000000), 10_000_000_000);
+
+    // Sanity: rate 10/1 scales linearly through the same normalization
+    client.set_asset_rate(&usdc.address, &10, &1, &7);
+    assert_eq!(client.calculate_tokens(&usdc.address, &100_0000000), 100_000_000_000);
+
+    // Higher-decimal payment token normalizes down: 1 whole 18-dp token -> 1 SALE
+    let t18 = e.register(mock_token::MockTokenCustomDec, (&18u32,));
+    client.support_asset(&t18, &true);
+    client.set_asset_rate(&t18, &1, &1, &18);
+    assert_eq!(client.calculate_tokens(&t18, &1_000_000_000_000_000_000), 100_000_000);
+}
+
+/// L-15: an asset without an explicit rate fails loudly — there is no
+/// global-price fallback to misprice the purchase.
+#[test]
+fn audit_l15_missing_rate_rejected() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let client = create_crowdsale_contract(&e, &token.address);
+    let start = e.ledger().timestamp();
+    client.open_sale(&start, &(start + 10000), &1, &1, &i128::MAX, &0);
+    let pay = create_token_contract(&e, &admin);
+    client.support_asset(&pay.address, &true);
+
+    // The quote view reports 0 and buy() reverts — before the fix the
+    // removed global-price fallback silently priced the purchase.
+    assert_eq!(client.calculate_tokens(&pay.address, &100_0000000), 0);
+    let buyer = Address::generate(&e);
+    pay.mint(&buyer, &100_0000000);
+    assert!(client.try_buy(&buyer, &pay.address, &100_0000000, &0).is_err());
+}
+
+/// L-14: `min_tokens_out` protects buyers when the owner changes the rate
+/// between quote and execution.
+#[test]
+fn audit_l14_min_tokens_out_slippage() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let buyer = Address::generate(&e);
+    let sale = create_sale_token(&e, &admin);
+    let client = create_crowdsale_contract(&e, &sale.address);
+    sale.set_minter(&client.address, &true);
+    let start = e.ledger().timestamp();
+    client.open_sale(&start, &(start + 10000), &1, &1, &i128::MAX, &0);
+    let usdc = create_token_contract(&e, &admin);
+    client.support_asset(&usdc.address, &true);
+    usdc.mint(&buyer, &1_000_000_0000000);
+    client.set_asset_rate(&usdc.address, &10, &1, &7);
+    let quoted = client.calculate_tokens(&usdc.address, &100_0000000);
+
+    // Rate unchanged: the quoted minimum passes
+    client.buy(&buyer, &usdc.address, &100_0000000, &quoted);
+    assert_eq!(sale.balance(&buyer), quoted);
+
+    // Rate drops after the quote: demanding the old quote must revert
+    client.set_asset_rate(&usdc.address, &1, &1, &7);
+    assert!(client.try_buy(&buyer, &usdc.address, &100_0000000, &quoted).is_err());
+    // ...but succeeds at the corrected minimum
+    client.buy(&buyer, &usdc.address, &100_0000000, &0);
+    assert_eq!(sale.balance(&buyer), quoted + 1_000_000_000);
 }

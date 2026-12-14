@@ -4,6 +4,18 @@
 > API reference aligned with the token and crowdsale contract docs. This document
 > is the extended design specification (rationale, invariants, worked examples).
 
+> **⚠ Superseded sections:** this specification predates the December 2026
+> security-audit remediation (contracts v2). Where they differ, the contract
+> docs and source are authoritative. Changed since this spec was written:
+> `compute_payout_amounts` is **paginated** (`count: U64`, cursor-based) and
+> entitlements come from `total_distribution_amount` — never scaled to funding
+> (H-02); `finalize_snapshot` gates leaving `Setup` (M-01);
+> `set_payout_deadline`/`expire_payout` resolve unresponsive claimers (M-02);
+> `batch_distribute_automatic` skips whitelist/failed transfers instead of
+> reverting (L-16/M-02); batch caps are per-operation (30/60/30/80/50, not a
+> single `MAX_BATCH_SIZE`); `batch_mark_payout_as_paid` emits the real
+> entitlement (I-01); `payout_amount_scaled` no longer exists.
+
 ## Overview
 
 The Payout contract manages token distributions to investors with multiple distribution and payout modes. It provides a flexible framework for distributing tokens or other assets to a set of investors with configurable payout methods, state machine management, and fund accounting per distribution.

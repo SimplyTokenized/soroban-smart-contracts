@@ -57,15 +57,21 @@ pub struct Distribution {
 `DataKey` enum: `Distribution(u64)`, `SnapshotBalance(u64, Address)`,
 `IsInvestor(u64, Address)`, `PayoutPreference(u64, Address)`,
 `PaidOut(u64, Address)`, `PayoutAmount(u64, Address)`,
-`DistributionFunds(u64, Address)`, `InvestorList(u64)`, `Whitelist(Address)`.
+`DistributionFunds(u64, Address)`, `InvestorIndex(u64, Address)`,
+`InvestorEntry(u64, u64)`, `ComputeCursor(u64)`, `AmountsFinalized(u64)`,
+`SnapshotFinalized(u64)`, `OnchainPayoutTotal(u64)`, `ClaimOutstanding(u64)`,
+`PayableCount(u64)`, `PaidCount(u64)`, `PayoutDeadline(u64)`,
+`Whitelist(Address)`.
 
 Byte-string keys: `base_token`, `next_distribution_id`, `require_whitelist`,
-`contract_version`. Constant: `MAX_BATCH_SIZE = 200` (CPU/footprint bound — see
-source comment).
+`contract_version`. Per-operation batch caps: investors ≤ 30, compute ≤ 60,
+automatic ≤ 30, mark-paid ≤ 80, manual ≤ 50 (sized to the ledger footprint
+limit — see source comments).
 
 **State machine:** `Setup → Compute → Payout → Done` only (forward, single-step).
-`→Payout` validates funding in Proportional mode; `→Done` requires every investor
-with a positive payout amount to be marked paid.
+`→Compute` requires `finalize_snapshot`; `→Payout` requires amounts computed
+(Proportional) and funding covering the on-chain total; `→Done` requires every
+investor with a positive payout amount to be marked paid.
 
 **Fund accounting:** each distribution has a per-token pool
 (`DistributionFunds`), decremented on every payout — funds cannot leak across
@@ -109,9 +115,11 @@ advance_distribution_state(distribution_id: U64, new_state: DistributionState)
 Steps the state machine forward one transition.
 
 **Panics:** `"Distribution not found"` · `"Invalid state transition"` ·
-`"Insufficient funding for payout. Required: {}, Funded: {}"` (Proportional
-`→Payout`, when both totals are set) · `"Cannot complete distribution: investor has
-not been paid out"` (`→Done`)
+`"Snapshot not finalized: call finalize_snapshot first"` (`→Compute`, M-01) ·
+`"Payout amounts not computed"` (Proportional `→Payout` before the compute
+cursor covers all investors) · `"Insufficient funding for payout. Required: {},
+Funded: {}"` (`→Payout`, funded pool vs computed on-chain total) ·
+`"Cannot complete distribution: investor has not been paid out"` (`→Done`)
 
 **Event:** `(distribution_state_advanced, distribution_id)` → `{distribution_id, new_state}`
 
@@ -145,7 +153,7 @@ existing investor removes them; `method == None` is rejected. Tracks
 `claim/automatic/bank_balance` and `total_snapshot_balance` deltas.
 
 **Panics:** `"Distribution not found"` · `"Distribution not in Setup state"` ·
-length mismatches · `"Invalid batch size"` (empty or > 200) · `"Invalid balance"`
+length mismatches · `"Invalid batch size"` (empty or > 30) · `"Invalid balance"`
 · `"Payout method must be set"`
 
 **Events:** `(investor_balances_set, id)` → `(investor_count, total_snapshot_balance)`
@@ -160,6 +168,20 @@ take_onchain_snapshot(distribution_id: U64, investors: Vec<Address>,
 
 Same as `set_investor_balances` but reads `balance()` from `base_token` at call
 time instead of taking explicit balances.
+
+#### `finalize_snapshot`
+
+```text
+finalize_snapshot(distribution_id: U64, expected_total: I128)
+```
+
+Closes the `Setup` snapshot (M-01): the recorded `total_snapshot_balance` must
+equal `expected_total` (compute it off-chain as the token's `total_supply`
+minus intentionally excluded holders). When `base_token` exposes SEP-41
+`total_supply`, a recorded total above supply — e.g. a balance counted in two
+batches — is rejected. Required before `Setup → Compute`.
+
+**Event:** `(snapshot_finalized, id)` → `{distribution_id, total_snapshot_balance}`
 
 ### Funding (Owner Only)
 
@@ -195,20 +217,22 @@ computations and the `→Payout` funding check (Bank payouts included).
 #### `compute_payout_amounts` — `Compute` state, Proportional mode
 
 ```text
-compute_payout_amounts(distribution_id: U64, total_payout_amount: I128)
+compute_payout_amounts(distribution_id: U64, count: U64)
 ```
 
-`payout = investor_balance * effective_amount / total_snapshot_balance` for every
-listed investor. If `total_payout_amount` exceeds funded `payout_token_amount`,
-amounts scale down to available funds and a `payout_amount_scaled` warning event
-fires.
+Paginated over a persistent cursor (H-03): computes
+`payout = investor_balance * total_distribution_amount / total_snapshot_balance`
+for the next `count` investors (≤ 60 per call). Repeat until
+`is_amounts_finalized` returns true / `get_compute_cursor` reaches
+`investor_count`. Entitlements are computed from `total_distribution_amount`
+(the *intended* total), never scaled to the funded pool (H-02).
 
 **Panics:** `"Distribution not in Compute state"` · `"Distribution not in
-Proportional mode"` · `"Invalid total payout amount"` · `"Total snapshot balance
-is zero"`
+Proportional mode"` · `"Invalid batch size"` (0 or > 60) · `"Total snapshot
+balance is zero"` · `"Total distribution amount not set"`
 
-**Events:** `(payout_amount_scaled, id)` → `(requested, actual)` ·
-`(payout_amounts_computed, id)` → `total_payout_amount`
+**Event:** `(payout_amounts_computed, id)` → cumulative on-chain
+(claim+automatic) total
 
 #### `set_manual_payout_amounts` — `Setup` state, Manual mode
 
@@ -247,7 +271,9 @@ batch_distribute_automatic(distribution_id: U64, investors: Vec<Address>)
 ```
 
 Pays listed investors with `Automatic` preference. **Skips** (no panic) investors
-who are not Automatic, already paid, have no amount, or exceed pool funds.
+who are not Automatic, already paid, have no amount, fail the whitelist (when
+required), or whose token transfer fails (e.g. issuer-frozen) — one bad
+recipient never halts the batch.
 
 **Event per paid investor:** `(payout_marked_as_paid, id)` → `(investor, amount)`
 
@@ -260,8 +286,28 @@ batch_mark_payout_as_paid(distribution_id: U64, investors: Vec<Address>)
 Marks `Bank`-preference investors paid **without** an on-chain transfer (settled
 off-chain by wire). Skips non-Bank / already-paid investors.
 
-**Event per investor:** `(payout_marked_as_paid, id)` → `(investor, 0)` — amount is
-`0` by design for bank payouts.
+**Event per investor:** `(payout_marked_as_paid, id)` → `(investor, amount)` —
+the investor's recorded entitlement (I-01).
+
+#### `set_payout_deadline` / `expire_payout` — owner
+
+```text
+set_payout_deadline(distribution_id: U64, deadline: U64)
+expire_payout(distribution_id: U64, investor: Address)
+```
+
+The M-02 escape hatch for unresponsive claimers: set a deadline while the
+distribution is in `Compute` or `Payout`; after it passes, `expire_payout`
+resolves one unpaid investor (marks them paid — they can no longer claim) and
+their amount stays in the pool, recoverable via `withdraw_unclaimed` once the
+distribution reaches `Done`.
+
+**Panics:** `"Deadline can only be set while Compute or Payout"` ·
+`"Payout deadline not set"` · `"Payout deadline has not passed"` ·
+`"No payout amount"` · `"Already paid out"`
+
+**Events:** `(payout_deadline_set, id)` → `{distribution_id, deadline}` ·
+`(payout_expired, id)` → `{distribution_id, investor, amount}`
 
 ### Whitelist (Owner Only)
 
@@ -319,11 +365,13 @@ only the OZ `paused`/`unpaused` events are emitted now.
 | `investor_balance_added` | single set | `(investor, balance, total)` |
 | `payout_token_funded` | `fund_payout_token` | `(amount, total_funded)` |
 | `distribution_total_amount_set` | `set_total_distribution_amount` | `i128` |
-| `payout_amount_scaled` | `compute_payout_amounts` (under-funded) | `(requested, actual)` |
-| `payout_amounts_computed` | `compute_payout_amounts` | `i128` |
+| `snapshot_finalized` | `finalize_snapshot` | `(id, total_snapshot_balance)` |
+| `payout_amounts_computed` | `compute_payout_amounts` | cumulative on-chain (claim+automatic) total |
 | `manual_payout_amounts_set` | `set_manual_payout_amounts` | `u32` count |
+| `payout_deadline_set` | `set_payout_deadline` | `(id, deadline)` |
+| `payout_expired` | `expire_payout` | `(id, investor, amount)` |
 | `payout_claimed` | `claim_payout` | `(investor, amount)` |
-| `payout_marked_as_paid` | automatic / bank batches | `(investor, amount)` — `0` for Bank |
+| `payout_marked_as_paid` | automatic / bank batches | `(investor, amount)` |
 | `whitelist_updated` | add/remove whitelist | `WhitelistUpdatedEvent` |
 | `whitelist_requirement_updated` | `update_whitelist_requirement` | `{required}` |
 | `paused` / `unpaused` | OZ pausable | `()` |
@@ -331,20 +379,25 @@ only the OZ `paused`/`unpaused` events are emitted now.
 
 ## Security Considerations
 
-- **Under-funded distributions.** Proportional `→Payout` validates
-  `claim+automatic` share funding; `compute_payout_amounts` also scales down and
-  emits `payout_amount_scaled`. Manual mode performs **no** funding check — the
-  owner is responsible.
+- **Under-funded distributions.** The `→Payout` transition requires the funded
+  pool to cover the computed on-chain (Claim+Automatic) total — entitlements
+  are never scaled to funding (H-02). Fund the gap and retry, or reduce
+  `total_distribution_amount` in a new distribution.
 - **Bank payouts are a trust boundary** — marking paid moves no funds; the
-  `payout_marked_as_paid` event with amount `0` is the only on-chain record.
-  Reconcile off-chain.
-- **Unclaimed funds** are owner-recoverable only after `Done`, which itself
-  requires all positive-amount investors to be paid — a distribution can become
-  permanently stuck in `Payout` if a Claim investor never claims and isn't
-  re-marked. No admin force-pay exists for `Claim` investors.
-- **Batch limits.** `MAX_BATCH_SIZE = 200`; large investor sets need multiple calls.
-- **`payout_marked_as_paid` ambiguity** — the same topic is used for real transfers
-  (Automatic) and bookkeeping marks (Bank); distinguish by `amount == 0` and method.
+  `payout_marked_as_paid` event (with the investor's entitlement) is the only
+  on-chain record. Reconcile off-chain.
+- **Unclaimed funds** are owner-recoverable after `Done`. A Claim investor who
+  never claims blocks Done — the escape hatch is `set_payout_deadline` +
+  `expire_payout` (M-02), which resolves the investor and returns their amount
+  to the pool.
+- **Batch limits.** Per-operation caps sized to Soroban's transaction
+  footprint limit: investor registration ≤ 30, compute ≤ 60 (paginated via a
+  persistent cursor), automatic distribution ≤ 30, mark-paid ≤ 80, manual
+  amounts ≤ 50. Large investor sets always need multiple calls (H-03).
+- **Snapshot integrity.** `finalize_snapshot` is required before leaving
+  `Setup` (M-01): the recorded `total_snapshot_balance` must equal the
+  operator-supplied `expected_total` and cannot exceed the base token's
+  `total_supply` when it exposes one — a cross-batch double count fails here.
 
 ## Test-Only Surface
 
