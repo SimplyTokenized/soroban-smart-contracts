@@ -7,10 +7,9 @@ use stellar_contract_utils::upgradeable::{self as upgradeable, Upgradeable};
 use stellar_macros::{only_owner, when_not_paused};
 
 // TTL constants for persistent storage (ledger-based)
-// Values chosen from live mainnet settings (min persistent TTL 2,073,600
-// ledgers, max entry TTL 3,110,400): extend when below ~2M, extend to the
-// maximum so entries need the fewest possible renewals.
-const MIN_TTL: u32 = 2_000_000;
+// Mainnet max entry TTL is 3,110,400 ledgers. Every touched entry is renewed
+// to the maximum — a lower threshold silently fails on fresh entries, which
+// start at min persistent TTL (~2.07M) and would age out anyway (L-06).
 const TARGET_TTL: u32 = 3_110_400;
 
 // Storage keys
@@ -20,7 +19,7 @@ const REQUIRE_WHITELIST_KEY: &str = "require_whitelist";
 const CONTRACT_VERSION_KEY: &str = "contract_version";
 
 // Contract version - increment on upgrades
-const CONTRACT_VERSION: u32 = 2;
+const CONTRACT_VERSION: u32 = 3;
 
 // Per-operation batch limits (H-03). Soroban limits every transaction to 400
 // footprint entries, 200 written entries and 16,384 bytes of events, so each
@@ -39,6 +38,18 @@ const MAX_COMPUTE_BATCH: u64 = 60;
 const MAX_AUTOMATIC_BATCH: u64 = 30;
 const MAX_MARK_PAID_BATCH: u64 = 80;
 const MAX_MANUAL_BATCH: u64 = 50;
+// FR-07: a removal writes ~7 entries (swap-with-last in the index, three
+// removes, amount unwind) versus ~5 for an add. Measured: 29 removals exceed
+// the 200-write network limit, so removals are capped separately per batch.
+const MAX_REMOVAL_BATCH: u64 = 20;
+// L-06: extend_distribution_ttl touches 8 persistent entries per investor plus
+// ~11 per-distribution entries; 20 investors stay well under the 200-write /
+// 400-entry footprint limits.
+const MAX_TTL_BATCH: u64 = 20;
+// FR-01: a payout deadline must leave investors at least this long to claim.
+// Without a floor, a deadline only seconds in the future is equivalent to the
+// past-deadline attack: set it, wait a moment, expire every unclaimed payout.
+const MIN_CLAIM_PERIOD_SECS: u64 = 7 * 86_400;
 
 // Distribution modes
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -287,13 +298,13 @@ pub struct PayoutExpired {
     pub amount: i128,
 }
 
-#[contractevent(topics = ["payout_skipped"], data_format = "vec")]
+#[contractevent(topics = ["payout_forfeited"], data_format = "vec")]
 #[derive(Clone)]
-pub struct PayoutSkipped {
+pub struct PayoutForfeited {
     #[topic]
     pub distribution_id: u64,
     pub investor: Address,
-    pub reason: Symbol,
+    pub amount: i128,
 }
 
 #[contractevent(topics = ["payout_failed"], data_format = "vec")]
@@ -417,6 +428,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
         
         e.storage()
             .persistent()
@@ -472,6 +484,10 @@ impl PayoutContract {
         if !valid_transition {
             panic!("Invalid state transition");
         }
+
+        // FR-06: a pre-v2 distribution must never advance under v2 — its missing
+        // counters read as zero, which would let it close unpaid.
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         Self::_bump_ttl(e);
 
@@ -537,6 +553,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Emit event
         DistributionStateAdvanced {
@@ -592,15 +609,14 @@ impl PayoutContract {
             .persistent()
             .get(&funds_key)
             .unwrap_or(0i128);
-        e.storage()
-            .persistent()
-            .set(&funds_key, &(current_funds - unclaimed_amount));
+        Self::_set_and_extend(e, &funds_key, &(current_funds - unclaimed_amount));
 
         // Update distribution to prevent double-withdrawal
         distribution.payout_token_claimed = distribution.payout_token_amount;
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Emit event
         UnclaimedWithdrawn {
@@ -707,9 +723,11 @@ impl PayoutContract {
 
         Self::_bump_ttl(e);
         Self::_apply_investor(e, &mut distribution, distribution_id, investor.clone(), balance, method);
+        Self::_clear_snapshot_finalized(e, distribution_id);
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Emit event
         InvestorBalanceAdded {
@@ -766,7 +784,7 @@ impl PayoutContract {
             .unwrap_or_else(|| panic!("Base token not set"));
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, BASE_TOKEN_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, BASE_TOKEN_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
 
         let token_client = token::Client::new(e, &base_token);
         let mut balances = Vec::new(e);
@@ -805,8 +823,22 @@ impl PayoutContract {
         if distribution.state != DistributionState::Setup {
             panic!("Distribution not in Setup state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
         if expected_total < 0 {
             panic!("Invalid expected total");
+        }
+        // FR-05: an empty Proportional snapshot or one without a total can
+        // never leave Compute — the setter is Setup-only and there is no way
+        // back. Reject the finalize instead of locking any funded pool. A
+        // Manual distribution pays from per-investor amounts, so an empty
+        // snapshot there is valid and cannot get stuck.
+        if distribution.distribution_mode == DistributionMode::Proportional {
+            if distribution.total_snapshot_balance <= 0 {
+                panic!("Snapshot total is zero: register investors first");
+            }
+            if distribution.total_distribution_amount <= 0 {
+                panic!("Total distribution amount not set");
+            }
         }
 
         Self::_bump_ttl(e);
@@ -833,9 +865,7 @@ impl PayoutContract {
             panic!("Snapshot total does not match expected total");
         }
 
-        e.storage()
-            .persistent()
-            .set(&DataKey::SnapshotFinalized(distribution_id), &true);
+        Self::_set_and_extend(e, &DataKey::SnapshotFinalized(distribution_id), &true);
 
         SnapshotFinalized {
             distribution_id,
@@ -854,7 +884,7 @@ impl PayoutContract {
         investor: Address,
         balance: i128,
         method: PayoutMethod,
-    ) {
+    ) -> bool {
         if balance < 0 {
             panic!("Invalid balance");
         }
@@ -887,20 +917,14 @@ impl PayoutContract {
         if balance > 0 {
             if old_balance == 0 {
                 // New investor in this distribution
-                e.storage()
-                    .persistent()
-                    .set(&DataKey::IsInvestor(distribution_id, investor.clone()), &true);
+                Self::_set_and_extend(e, &DataKey::IsInvestor(distribution_id, investor.clone()), &true);
                 Self::_add_investor_index(e, distribution, distribution_id, investor.clone());
             } else {
                 distribution.total_snapshot_balance -= old_balance;
             }
 
-            e.storage()
-                .persistent()
-                .set(&DataKey::SnapshotBalance(distribution_id, investor.clone()), &balance);
-            e.storage()
-                .persistent()
-                .set(&DataKey::PayoutPreference(distribution_id, investor.clone()), &method);
+            Self::_set_and_extend(e, &DataKey::SnapshotBalance(distribution_id, investor.clone()), &balance);
+            Self::_set_and_extend(e, &DataKey::PayoutPreference(distribution_id, investor.clone()), &method);
             distribution.total_snapshot_balance += balance;
 
             // Update per-method totals
@@ -935,7 +959,9 @@ impl PayoutContract {
             // it and unwind the accounting so Done is not blocked and the
             // funds are not stranded.
             Self::_set_payout_amount(e, distribution_id, investor, old_method, 0);
+            return true;
         }
+        false
     }
 
     /// Insert investor into the indexed list at position investor_count.
@@ -946,12 +972,8 @@ impl PayoutContract {
         investor: Address,
     ) {
         let index = distribution.investor_count;
-        e.storage()
-            .persistent()
-            .set(&DataKey::InvestorAt(distribution_id, index), &investor);
-        e.storage()
-            .persistent()
-            .set(&DataKey::InvestorIndex(distribution_id, investor), &index);
+        Self::_set_and_extend(e, &DataKey::InvestorAt(distribution_id, index), &investor);
+        Self::_set_and_extend(e, &DataKey::InvestorIndex(distribution_id, investor), &index);
         distribution.investor_count += 1;
     }
 
@@ -974,12 +996,8 @@ impl PayoutContract {
                 .persistent()
                 .get(&DataKey::InvestorAt(distribution_id, last_index))
                 .unwrap_or_else(|| panic!("Investor entry not found"));
-            e.storage()
-                .persistent()
-                .set(&DataKey::InvestorAt(distribution_id, index), &last);
-            e.storage()
-                .persistent()
-                .set(&DataKey::InvestorIndex(distribution_id, last), &index);
+            Self::_set_and_extend(e, &DataKey::InvestorAt(distribution_id, index), &last);
+            Self::_set_and_extend(e, &DataKey::InvestorIndex(distribution_id, last), &index);
         }
         e.storage()
             .persistent()
@@ -1061,16 +1079,16 @@ impl PayoutContract {
         let payable_key = DataKey::PayableCount(distribution_id);
         let payable: u64 = e.storage().persistent().get(&payable_key).unwrap_or(0);
         if old <= 0 && amount > 0 {
-            e.storage().persistent().set(&payable_key, &(payable + 1));
+            Self::_set_and_extend(e, &payable_key, &(payable + 1));
         } else if old > 0 && amount <= 0 {
-            e.storage().persistent().set(&payable_key, &(payable.saturating_sub(1)));
+            Self::_set_and_extend(e, &payable_key, &(payable.saturating_sub(1)));
         }
 
         let delta = amount - old;
         if Self::_is_onchain_method(method) {
             let key = DataKey::OnchainPayoutTotal(distribution_id);
             let total: i128 = e.storage().persistent().get(&key).unwrap_or(0);
-            e.storage().persistent().set(&key, &(total + delta));
+            Self::_set_and_extend(e, &key, &(total + delta));
         }
         let paid: bool = e
             .storage()
@@ -1080,23 +1098,31 @@ impl PayoutContract {
         if method == PayoutMethod::Claim && !paid {
             let key = DataKey::ClaimOutstanding(distribution_id);
             let total: i128 = e.storage().persistent().get(&key).unwrap_or(0);
-            e.storage().persistent().set(&key, &((total + delta).max(0)));
+            Self::_set_and_extend(e, &key, &((total + delta).max(0)));
         }
 
-        e.storage()
-            .persistent()
-            .set(&DataKey::PayoutAmount(distribution_id, investor), &amount);
+        Self::_set_and_extend(e, &DataKey::PayoutAmount(distribution_id, investor), &amount);
     }
 
     /// Mark an investor as paid: sets PaidOut, bumps the paid counter and
     /// unwinds the outstanding-claim accounting.
+    ///
+    /// PaidCount only counts investors whose PayoutAmount is above zero —
+    /// PayableCount likewise counts only amounts above zero (FR-04). Marking a
+    /// zero-amount investor resolves them but must not inflate the counter,
+    /// otherwise the O(1) Done check can pass while investors are still unpaid.
     fn _mark_paid(e: &Env, distribution_id: u64, investor: &Address) {
-        e.storage()
+        Self::_set_and_extend(e, &DataKey::PaidOut(distribution_id, investor.clone()), &true);
+        let payout_amount: i128 = e
+            .storage()
             .persistent()
-            .set(&DataKey::PaidOut(distribution_id, investor.clone()), &true);
-        let key = DataKey::PaidCount(distribution_id);
-        let paid: u64 = e.storage().persistent().get(&key).unwrap_or(0);
-        e.storage().persistent().set(&key, &(paid + 1));
+            .get(&DataKey::PayoutAmount(distribution_id, investor.clone()))
+            .unwrap_or(0i128);
+        if payout_amount > 0 {
+            let key = DataKey::PaidCount(distribution_id);
+            let paid: u64 = e.storage().persistent().get(&key).unwrap_or(0);
+            Self::_set_and_extend(e, &key, &(paid + 1));
+        }
 
         let method: PayoutMethod = e
             .storage()
@@ -1104,14 +1130,9 @@ impl PayoutContract {
             .get(&DataKey::PayoutPreference(distribution_id, investor.clone()))
             .unwrap_or(PayoutMethod::None);
         if method == PayoutMethod::Claim {
-            let amount: i128 = e
-                .storage()
-                .persistent()
-                .get(&DataKey::PayoutAmount(distribution_id, investor.clone()))
-                .unwrap_or(0i128);
             let key = DataKey::ClaimOutstanding(distribution_id);
             let total: i128 = e.storage().persistent().get(&key).unwrap_or(0);
-            e.storage().persistent().set(&key, &((total - amount).max(0)));
+            Self::_set_and_extend(e, &key, &((total - payout_amount).max(0)));
         }
     }
 
@@ -1120,6 +1141,32 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .get(&DataKey::InvestorAt(distribution_id, index))
+    }
+
+    /// FR-06: a distribution created before v2 has investors but no indexed
+    /// list or counters — v2 reads the missing records as "nothing to do" and
+    /// could close it unpaid. Every v2-registered distribution has InvestorAt
+    /// at index 0 whenever investor_count > 0; reject anything else. Such
+    /// distributions cannot be computed, paid or closed under v2.
+    fn _reject_legacy_distribution(e: &Env, distribution_id: u64, distribution: &Distribution) {
+        if distribution.investor_count > 0
+            && Self::_investor_at(e, distribution_id, 0).is_none()
+        {
+            panic!("Pre-v2 distribution cannot continue under v2: create a new distribution");
+        }
+    }
+
+    /// FR-02 helper: invalidate a prior finalize_snapshot attestation when the
+    /// snapshot mutates. Used by every investor-write path.
+    fn _clear_snapshot_finalized(e: &Env, distribution_id: u64) {
+        if e.storage()
+            .persistent()
+            .has(&DataKey::SnapshotFinalized(distribution_id))
+        {
+            e.storage()
+                .persistent()
+                .remove(&DataKey::SnapshotFinalized(distribution_id));
+        }
     }
 
     fn _set_investor_balances_internal(
@@ -1135,16 +1182,33 @@ impl PayoutContract {
             .get(&DataKey::Distribution(distribution_id))
             .unwrap_or_else(|| panic!("Distribution not found"));
 
+        // FR-06: registering into a pre-v2 distribution would build a partial
+        // index over its legacy records — refuse.
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
+
+        let mut removals: u64 = 0;
         for i in 0..investors.len() {
             let investor = investors.get(i).unwrap();
             let balance = balances.get(i).unwrap();
             let method = methods.get(i).unwrap();
-            Self::_apply_investor(e, &mut distribution, distribution_id, investor, balance, method);
+            if Self::_apply_investor(e, &mut distribution, distribution_id, investor, balance, method) {
+                removals += 1;
+            }
         }
+        // FR-07: removal-heavy batches exceed the per-transaction write limit;
+        // the transaction reverts entirely when the cap is passed.
+        if removals > MAX_REMOVAL_BATCH {
+            panic!("Too many removals in one batch (max 20)");
+        }
+
+        // FR-02: any change to the snapshot invalidates a previous
+        // finalize_snapshot approval — the total must be re-attested.
+        Self::_clear_snapshot_finalized(e, distribution_id);
 
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         InvestorBalancesSet {
             distribution_id,
@@ -1206,6 +1270,9 @@ impl PayoutContract {
         if amount <= 0 {
             panic!("Invalid amount");
         }
+        // FR-06: funding a pre-v2 distribution locks the funds — it can never
+        // proceed under v2.
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         Self::_bump_ttl(e);
 
@@ -1228,6 +1295,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Update distribution-specific funds pool
         let current_funds: i128 = e
@@ -1235,9 +1303,7 @@ impl PayoutContract {
             .persistent()
             .get(&DataKey::DistributionFunds(distribution_id, token.clone()))
             .unwrap_or(0i128);
-        e.storage()
-            .persistent()
-            .set(&DataKey::DistributionFunds(distribution_id, token), &(current_funds + amount));
+        Self::_set_and_extend(e, &DataKey::DistributionFunds(distribution_id, token), &(current_funds + amount));
 
         // Emit event
         PayoutTokenFunded {
@@ -1266,6 +1332,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Setup {
             panic!("Distribution not in Setup state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         if amount < 0 {
             panic!("Invalid amount");
@@ -1277,6 +1344,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Emit event
         DistributionTotalAmountSet {
@@ -1299,9 +1367,14 @@ impl PayoutContract {
             return 0;
         }
         
-        // Calculate required funding: (claim_balance + automatic_balance) * total_distribution_amount / total_snapshot_balance
+        // Calculate required funding: (claim_balance + automatic_balance) * total_distribution_amount / total_snapshot_balance.
+        // I256 so high-decimal base tokens don't overflow i128 (L-10).
         let snapshot_shares = distribution.claim_balance + distribution.automatic_balance;
-        (snapshot_shares * distribution.total_distribution_amount) / distribution.total_snapshot_balance
+        I256::from_i128(e, snapshot_shares)
+            .mul(&I256::from_i128(e, distribution.total_distribution_amount))
+            .div(&I256::from_i128(e, distribution.total_snapshot_balance))
+            .to_i128()
+            .expect("Required funding overflow")
     }
 
     /// Get distribution funds for specific token
@@ -1352,6 +1425,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Compute {
             panic!("Distribution not in Compute state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         // Validate distribution mode
         if distribution.distribution_mode != DistributionMode::Proportional {
@@ -1416,14 +1490,10 @@ impl PayoutContract {
             Self::_set_payout_amount(e, distribution_id, investor, method, payout_amount);
         }
 
-        e.storage()
-            .persistent()
-            .set(&DataKey::ComputeCursor(distribution_id), &end);
+        Self::_set_and_extend(e, &DataKey::ComputeCursor(distribution_id), &end);
 
         if end >= distribution.investor_count {
-            e.storage()
-                .persistent()
-                .set(&DataKey::AmountsFinalized(distribution_id), &true);
+            Self::_set_and_extend(e, &DataKey::AmountsFinalized(distribution_id), &true);
         }
 
         // Emit event with the cumulative on-chain (Claim + Automatic) total
@@ -1478,6 +1548,7 @@ impl PayoutContract {
         if distribution.distribution_mode != DistributionMode::Manual {
             panic!("Distribution not in Manual mode");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         // Validate array lengths
         if investors.len() != amounts.len() {
@@ -1554,6 +1625,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Payout {
             panic!("Distribution not in Payout state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         // Check whitelist if required
         let require_whitelist: bool = e
@@ -1563,7 +1635,7 @@ impl PayoutContract {
             .unwrap();
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, REQUIRE_WHITELIST_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, REQUIRE_WHITELIST_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
         if require_whitelist {
             let whitelisted: bool = e
                 .storage()
@@ -1624,9 +1696,7 @@ impl PayoutContract {
         );
 
         // Decrement from distribution-specific funds pool
-        e.storage()
-            .persistent()
-            .set(&DataKey::DistributionFunds(distribution_id, distribution.payout_token.clone()), &(available_funds - payout_amount));
+        Self::_set_and_extend(e, &DataKey::DistributionFunds(distribution_id, distribution.payout_token.clone()), &(available_funds - payout_amount));
 
         // Mark as paid out and update counters for the O(1) Done check
         Self::_mark_paid(e, distribution_id, &investor);
@@ -1636,6 +1706,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
 
         // Emit event
         PayoutClaimed {
@@ -1648,9 +1719,9 @@ impl PayoutContract {
 
     /// Batch distribute automatic payouts (Automatic method)
     /// Skips — never reverts on — an individual investor whose transfer fails
-    /// (frozen/no trustline) or who fails the whitelist check, emitting a
-    /// payout_failed/payout_skipped event (M-02, L-16). Skipped investors can
-    /// be retried in a later batch or expired after the payout deadline.
+    /// (frozen/no trustline), emitting a payout_failed event (M-02). A
+    /// non-whitelisted investor forfeits their payout: resolved without a
+    /// transfer, funds stay in the pool, payout_forfeited emitted (L-16).
     #[only_owner]
     pub fn batch_distribute_automatic(
         e: &Env,
@@ -1667,6 +1738,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Payout {
             panic!("Distribution not in Payout state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         // Validate batch size
         if investors.is_empty() || investors.len() as u64 > MAX_AUTOMATIC_BATCH {
@@ -1717,7 +1789,9 @@ impl PayoutContract {
             }
 
             // Whitelist check, matching claim_payout (L-16): a de-whitelisted
-            // investor is skipped rather than paid or reverting the batch.
+            // investor forfeits the payout — resolved without a transfer, the
+            // amount stays in the pool for withdraw_unclaimed, and a
+            // payout_forfeited event makes the decision auditable.
             if require_whitelist {
                 let whitelisted: bool = e
                     .storage()
@@ -1725,10 +1799,11 @@ impl PayoutContract {
                     .get(&DataKey::Whitelist(investor.clone()))
                     .unwrap_or(false);
                 if !whitelisted {
-                    PayoutSkipped {
+                    Self::_mark_paid(e, distribution_id, &investor);
+                    PayoutForfeited {
                         distribution_id,
                         investor: investor.clone(),
-                        reason: Symbol::new(e, "not_whitelisted"),
+                        amount: payout_amount,
                     }
                     .publish(e);
                     continue;
@@ -1763,9 +1838,7 @@ impl PayoutContract {
             }
 
             // Decrement from distribution-specific funds pool
-            e.storage()
-                .persistent()
-                .set(&DataKey::DistributionFunds(distribution_id, distribution.payout_token.clone()), &(available_funds - payout_amount));
+            Self::_set_and_extend(e, &DataKey::DistributionFunds(distribution_id, distribution.payout_token.clone()), &(available_funds - payout_amount));
 
             // Mark as paid out and update counters for the O(1) Done check
             Self::_mark_paid(e, distribution_id, &investor);
@@ -1785,6 +1858,7 @@ impl PayoutContract {
         e.storage()
             .persistent()
             .set(&DataKey::Distribution(distribution_id), &distribution);
+        Self::_extend_key(e, &DataKey::Distribution(distribution_id));
     }
 
     /// Batch mark payouts as paid (Bank method)
@@ -1804,6 +1878,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Payout {
             panic!("Distribution not in Payout state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         // Validate batch size
         if investors.is_empty() || investors.len() as u64 > MAX_MARK_PAID_BATCH {
@@ -1870,11 +1945,26 @@ impl PayoutContract {
         {
             panic!("Deadline can only be set while Compute or Payout");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
+
+        // FR-01: the deadline must leave at least the minimum claim period and
+        // can only move later — a past or imminent deadline lets the owner
+        // expire every unclaimed payout at once.
+        if deadline < e.ledger().timestamp() + MIN_CLAIM_PERIOD_SECS {
+            panic!("Deadline must leave the minimum claim period");
+        }
+        if let Some(existing) = e
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&DataKey::PayoutDeadline(distribution_id))
+        {
+            if deadline <= existing {
+                panic!("Deadline can only be moved later");
+            }
+        }
 
         Self::_bump_ttl(e);
-        e.storage()
-            .persistent()
-            .set(&DataKey::PayoutDeadline(distribution_id), &deadline);
+        Self::_set_and_extend(e, &DataKey::PayoutDeadline(distribution_id), &deadline);
 
         PayoutDeadlineSet {
             distribution_id,
@@ -1898,6 +1988,7 @@ impl PayoutContract {
         if distribution.state != DistributionState::Payout {
             panic!("Distribution not in Payout state");
         }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
         let deadline: u64 = e
             .storage()
@@ -1945,6 +2036,63 @@ impl PayoutContract {
     }
 
     // ========== Phase 6: View Functions & Testing ==========
+
+    /// Extend the TTL of all persistent records of a distribution, paginated by
+    /// investor index (L-06). Permissionless: prolonging data lifetime is safe.
+    /// Investor records are only read inside the batch functions — extending
+    /// them there would exceed the write limit — so this maintenance function
+    /// covers them instead. Call repeatedly over the index range:
+    /// extend_distribution_ttl(id, start, count).
+    pub fn extend_distribution_ttl(e: &Env, distribution_id: u64, start: u64, count: u64) {
+        if count == 0 || count > MAX_TTL_BATCH {
+            panic!("Invalid batch size");
+        }
+        let distribution: Distribution = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Distribution(distribution_id))
+            .unwrap_or_else(|| panic!("Distribution not found"));
+
+        e.storage().instance().extend_ttl(TARGET_TTL, TARGET_TTL);
+
+        // Per-distribution keys (absent ones are skipped).
+        for key in [
+            DataKey::Distribution(distribution_id),
+            DataKey::SnapshotFinalized(distribution_id),
+            DataKey::AmountsFinalized(distribution_id),
+            DataKey::ComputeCursor(distribution_id),
+            DataKey::PayableCount(distribution_id),
+            DataKey::PaidCount(distribution_id),
+            DataKey::OnchainPayoutTotal(distribution_id),
+            DataKey::ClaimOutstanding(distribution_id),
+            DataKey::PayoutDeadline(distribution_id),
+            DataKey::InvestorList(distribution_id),
+            DataKey::DistributionFunds(distribution_id, distribution.payout_token.clone()),
+        ] {
+            Self::_extend_key(e, &key);
+        }
+
+        // Per-investor records in [start, start + count).
+        let end = (start + count).min(distribution.investor_count);
+        for index in start..end {
+            let investor = match Self::_investor_at(e, distribution_id, index) {
+                Some(a) => a,
+                None => continue,
+            };
+            for key in [
+                DataKey::InvestorAt(distribution_id, index),
+                DataKey::InvestorIndex(distribution_id, investor.clone()),
+                DataKey::IsInvestor(distribution_id, investor.clone()),
+                DataKey::SnapshotBalance(distribution_id, investor.clone()),
+                DataKey::PayoutPreference(distribution_id, investor.clone()),
+                DataKey::PayoutAmount(distribution_id, investor.clone()),
+                DataKey::PaidOut(distribution_id, investor.clone()),
+                DataKey::Whitelist(investor),
+            ] {
+                Self::_extend_key(e, &key);
+            }
+        }
+    }
 
     /// Get claimable amount for investor.
     /// Returns 0 unless the distribution is actually in Payout state (L-09).
@@ -2039,9 +2187,7 @@ impl PayoutContract {
     #[only_owner]
     pub fn add_to_whitelist(e: &Env, account: Address) {
         Self::_bump_ttl(e);
-        e.storage()
-            .persistent()
-            .set(&DataKey::Whitelist(account.clone()), &true);
+        Self::_set_and_extend(e, &DataKey::Whitelist(account.clone()), &true);
 
         // Emit event
         WhitelistUpdated {
@@ -2130,11 +2276,44 @@ impl PayoutContract {
         stored.max(CONTRACT_VERSION)
     }
 
-    /// Extend the contract instance (and WASM code) TTL plus this call's TTL.
-    /// Called from every state-changing entry point so normal operation keeps
-    /// the contract alive.
+    /// Extend the contract instance (and WASM code) TTL plus the bounded
+    /// configuration keys. Called from every state-changing entry point so
+    /// normal operation keeps the contract and its config alive (L-06).
     fn _bump_ttl(e: &Env) {
-        e.storage().instance().extend_ttl(MIN_TTL, TARGET_TTL);
+        e.storage().instance().extend_ttl(TARGET_TTL, TARGET_TTL);
+        for key in [
+            BASE_TOKEN_KEY,
+            REQUIRE_WHITELIST_KEY,
+            NEXT_DISTRIBUTION_ID_KEY,
+            CONTRACT_VERSION_KEY,
+        ] {
+            Self::_extend_str(e, key);
+        }
+    }
+
+    /// Extend a persistent Bytes-keyed entry if it exists.
+    fn _extend_str(e: &Env, key: &str) {
+        let k = Bytes::from_slice(e, key.as_bytes());
+        if e.storage().persistent().has(&k) {
+            e.storage().persistent().extend_ttl(&k, TARGET_TTL, TARGET_TTL);
+        }
+    }
+
+    /// Extend a persistent DataKey entry if it exists. Callers use this on
+    /// keys they already write in the same transaction — extending adds no
+    /// extra footprint entry — or in the paginated maintenance function for
+    /// records that are otherwise read-only.
+    fn _extend_key(e: &Env, key: &DataKey) {
+        if e.storage().persistent().has(key) {
+            e.storage().persistent().extend_ttl(key, TARGET_TTL, TARGET_TTL);
+        }
+    }
+
+    /// Write a persistent entry and extend its TTL in the same transaction —
+    /// written records stay alive while in use (L-06).
+    fn _set_and_extend(e: &Env, key: &DataKey, val: &impl soroban_sdk::IntoVal<Env, soroban_sdk::Val>) {
+        e.storage().persistent().set(key, val);
+        e.storage().persistent().extend_ttl(key, TARGET_TTL, TARGET_TTL);
     }
 }
 
@@ -2182,3 +2361,6 @@ impl Upgradeable for PayoutContract {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod fixreview;

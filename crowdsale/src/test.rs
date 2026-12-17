@@ -914,7 +914,7 @@ fn test_version() {
     let client = create_crowdsale_contract(&e, &token.address);
     
     // Verify contract version
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 #[test]

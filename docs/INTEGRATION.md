@@ -221,11 +221,26 @@ contract invoke`/`simulateTransaction` previews errors without cost.
   executed amounts. (`calculate_tokens` still returns `0` instead of panicking
   on pricing failures.)
 - **Batch sizes** — per-operation limits (revert beyond): investor
-  registration ≤ 30/call, proportional compute ≤ 60/call (call repeatedly,
-  the cursor persists), automatic distribution ≤ 30/call, mark-paid ≤ 80/call,
-  manual amounts ≤ 50/call.
+  registration ≤ 30/call, **removals (balance set to 0) ≤ 20/call**,
+  proportional compute ≤ 60/call (call repeatedly, the cursor persists),
+  automatic distribution ≤ 30/call, mark-paid ≤ 80/call, manual amounts
+  ≤ 50/call.
 - **Unclaimed payouts** — set a deadline with `set_payout_deadline` (Compute
-  or Payout); after it passes the owner can `expire_payout` per investor so a
-  single unresponsive claimer cannot block the Done transition.
+  or Payout); the deadline must leave **≥ 7 days** of claim window from now and
+  can only be moved *later*. After it passes the owner can `expire_payout` per
+  investor so a single unresponsive claimer cannot block the Done transition.
+- **De-whitelisted investors** — with `require_whitelist` on, a removed
+  investor's Automatic payout is *forfeited* (resolved via `payout_forfeited`,
+  amount stays in the pool for `withdraw_unclaimed`); a Claim investor is
+  rejected at claim and resolves via `expire_payout`.
+- **Upgrading the payout contract** — v2+ rejects distributions created before
+  the upgrade that are still open ("Pre-v2 distribution cannot continue under
+  v2"). Upgrade only when every distribution is `Done` — the legacy `Done`
+  pool remains recoverable via `withdraw_unclaimed`.
+- **Record archival (L-06)** — mutating calls renew the records they touch;
+  per-investor records that no call touches can still age out on a dormant
+  distribution. Run the permissionless `extend_distribution_ttl(id, cursor,
+  count)` (≤20 investors/call) periodically on live distributions, or
+  `stellar contract extend` as a blunt alternative.
 - **Persistent storage archival** — untouched persistent entries can archive after
   the TTL (~1M ledgers minimum on these keys). See `docs/DEPLOYMENT.md#state-archival`.

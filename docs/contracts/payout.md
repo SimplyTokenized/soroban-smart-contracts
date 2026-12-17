@@ -151,10 +151,17 @@ set_investor_balance(distribution_id: U64, investor: Address,
 Batch or single upsert of snapshot balances + payout methods. `balance == 0` on an
 existing investor removes them; `method == None` is rejected. Tracks
 `claim/automatic/bank_balance` and `total_snapshot_balance` deltas.
+Any change clears `SnapshotFinalized` — the operator must re-attest the new
+recorded total with `finalize_snapshot` before leaving `Setup` (FR-02).
+
+**Batch limits:** ≤ 30 investors per call; **≤ 20 removals** per call (removal
+batches write ~7 entries each — FR-07). A removal can only happen inside a
+≤30-sized batch as well.
 
 **Panics:** `"Distribution not found"` · `"Distribution not in Setup state"` ·
-length mismatches · `"Invalid batch size"` (empty or > 30) · `"Invalid balance"`
-· `"Payout method must be set"`
+length mismatches · `"Invalid batch size"` (empty or > 30) · `"Too many
+removals in one batch (max 20)"` · `"Invalid balance"` · `"Payout method must
+be set"` · `"Pre-v2 distribution cannot continue under v2"` (FR-06)
 
 **Events:** `(investor_balances_set, id)` → `(investor_count, total_snapshot_balance)`
 · `(investor_balance_added, id)` → `(investor, balance, total_snapshot_balance)`
@@ -180,6 +187,15 @@ equal `expected_total` (compute it off-chain as the token's `total_supply`
 minus intentionally excluded holders). When `base_token` exposes SEP-41
 `total_supply`, a recorded total above supply — e.g. a balance counted in two
 batches — is rejected. Required before `Setup → Compute`.
+
+Also enforces (FR-05): a **Proportional** distribution must have a non-empty
+snapshot and `total_distribution_amount` set — otherwise it would reach
+`Compute` in a configuration that can never leave it. Manual mode is exempt:
+it pays from per-investor amounts, so an empty snapshot cannot get stuck.
+
+**Panics:** `"Snapshot total is zero: register investors first"` · `"Total
+distribution amount not set"` · `"Snapshot total does not match expected
+total"` · `"Snapshot total exceeds token supply: possible double count"`
 
 **Event:** `(snapshot_finalized, id)` → `{distribution_id, total_snapshot_balance}`
 
@@ -271,11 +287,18 @@ batch_distribute_automatic(distribution_id: U64, investors: Vec<Address>)
 ```
 
 Pays listed investors with `Automatic` preference. **Skips** (no panic) investors
-who are not Automatic, already paid, have no amount, fail the whitelist (when
-required), or whose token transfer fails (e.g. issuer-frozen) — one bad
-recipient never halts the batch.
+who are not Automatic, already paid, have no amount, or whose token transfer
+fails (e.g. issuer-frozen) — one bad recipient never halts the batch.
 
-**Event per paid investor:** `(payout_marked_as_paid, id)` → `(investor, amount)`
+**Whitelist forfeit (L-16, decided semantics):** a non-whitelisted investor is
+**resolved, not paid** — marked `PaidOut`, counted in `PaidCount` when their
+amount is > 0, emits `payout_forfeited` with the amount; the amount stays in
+the pool for `withdraw_unclaimed` after `Done`. Forfeiture does not re-pay if
+they are re-whitelisted.
+
+**Events:** `(payout_marked_as_paid, id)` → `(investor, amount)` per paid
+investor · `(payout_forfeited, id)` → `{investor, amount}` per forfeited
+investor · `(payout_failed, id)` → `{investor, amount}` on transfer failure
 
 #### `batch_mark_payout_as_paid` — owner
 
@@ -302,9 +325,15 @@ resolves one unpaid investor (marks them paid — they can no longer claim) and
 their amount stays in the pool, recoverable via `withdraw_unclaimed` once the
 distribution reaches `Done`.
 
+The deadline must leave **≥ 7 days** of claim window from the current ledger
+time (`MIN_CLAIM_PERIOD_SECS`), and an existing deadline can only be moved
+**later** (FR-01: a past or imminent deadline could expire every unclaimed
+payout at once).
+
 **Panics:** `"Deadline can only be set while Compute or Payout"` ·
-`"Payout deadline not set"` · `"Payout deadline has not passed"` ·
-`"No payout amount"` · `"Already paid out"`
+`"Deadline must leave the minimum claim period"` ·
+`"Deadline can only be moved later"` · `"Payout deadline not set"` ·
+`"Payout deadline has not passed"` · `"No payout amount"` · `"Already paid out"`
 
 **Events:** `(payout_deadline_set, id)` → `{distribution_id, deadline}` ·
 `(payout_expired, id)` → `{distribution_id, investor, amount}`
@@ -317,10 +346,23 @@ remove_from_whitelist(account: Address)
 update_whitelist_requirement(required: Bool)
 ```
 
-When `require_whitelist`, `claim_payout` rejects non-whitelisted investors.
+When `require_whitelist`, `claim_payout` rejects non-whitelisted investors and
+`batch_distribute_automatic` *forfeits* them (resolved + `payout_forfeited`,
+amount stays in the pool — L-16).
 
 **Events:** `(whitelist_updated, account)` → `WhitelistUpdatedEvent{account,
 enabled}` · `(whitelist_requirement_updated)` → `{required}`
+
+### Storage Maintenance (permissionless)
+
+```text
+extend_distribution_ttl(distribution_id: U64, start: U64, count: U64)
+```
+
+Renews the persistent TTL of all records of a distribution — callable by anyone,
+≤ 20 investors per call; page `start` from 0 to `investor_count`. Mutating ops
+already renew the records they touch; use this on dormant live distributions so
+per-investor records that no call touches don't archive (L-06).
 
 ### Views
 
@@ -372,6 +414,8 @@ only the OZ `paused`/`unpaused` events are emitted now.
 | `payout_expired` | `expire_payout` | `(id, investor, amount)` |
 | `payout_claimed` | `claim_payout` | `(investor, amount)` |
 | `payout_marked_as_paid` | automatic / bank batches | `(investor, amount)` |
+| `payout_forfeited` | automatic batch, non-whitelisted | `{investor, amount}` |
+| `payout_failed` | automatic batch, transfer failure | `{investor, amount}` |
 | `whitelist_updated` | add/remove whitelist | `WhitelistUpdatedEvent` |
 | `whitelist_requirement_updated` | `update_whitelist_requirement` | `{required}` |
 | `paused` / `unpaused` | OZ pausable | `()` |

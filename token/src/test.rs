@@ -437,7 +437,7 @@ fn test_version() {
     let client = create_token_contract(&e, &admin, "Test Token", "TEST", 7, 1_000_000_0000000);
     
     // Verify contract version
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 // ========== Coverage Improvement Tests - Phase 2 ==========
@@ -981,7 +981,7 @@ fn test_version_and_metadata() {
     let client = create_token_contract(&e, &admin, "Test Token", "TEST", 7, 1_000_000_0000000);
     
     // Verify version
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
     
     // Verify name
     assert_eq!(client.name(), String::from_str(&e, "Test Token"));

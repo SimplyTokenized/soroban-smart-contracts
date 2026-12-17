@@ -372,14 +372,18 @@ fn test_advance_distribution_state() {
     
     // Create distribution
     let distribution_id = client.create_distribution(&0, &token.address);
-    
+
     // Verify initial state is Setup
     let distribution = client.get_distribution(&distribution_id);
     assert_eq!(distribution.state, DistributionState::Setup);
-    
-    // Finalize the (empty) snapshot before leaving Setup
-    client.finalize_snapshot(&distribution_id, &0);
-    
+
+    // Register an investor and set the distribution total (FR-05: finalize
+    // rejects an empty snapshot / missing total, which used to lock funds)
+    let investor = Address::generate(&e);
+    client.set_investor_balance(&distribution_id, &investor, &1000, &PayoutMethod::Claim);
+    client.set_total_distribution_amount(&distribution_id, &1000);
+    client.finalize_snapshot(&distribution_id, &1000);
+
     // Advance to Compute state
     client.advance_distribution_state(&distribution_id, &DistributionState::Compute);
     
@@ -564,7 +568,7 @@ fn test_version() {
     let client = create_payout_contract(&e, &token);
     
     // Verify contract version
-    assert_eq!(client.version(), 2);
+    assert_eq!(client.version(), 3);
 }
 
 // ========== Coverage Improvement Tests - Phase 2 ==========
@@ -2141,6 +2145,7 @@ fn audit_m01_cross_batch_double_count_rejected() {
     // rejects the double count. (The supply cross-check applies when the
     // base token implements SEP-41 total_supply; the test SAC does not.)
     assert_eq!(client.get_distribution(&id).total_snapshot_balance, 300);
+    client.set_total_distribution_amount(&id, &300);
     assert!(client.try_finalize_snapshot(&id, &200).is_err());
     client.finalize_snapshot(&id, &300); // recorded total is still accepted
 }
@@ -2160,6 +2165,7 @@ fn audit_m01_finalize_gates_setup_exit() {
     let investor = Address::generate(&e);
     let id = client.create_distribution(&0, &token.address);
     client.set_investor_balance(&id, &investor, &100, &PayoutMethod::Claim);
+    client.set_total_distribution_amount(&id, &100);
 
     // Cannot leave Setup without finalizing
     assert!(client.try_advance_distribution_state(&id, &DistributionState::Compute).is_err());
@@ -2214,10 +2220,12 @@ fn audit_h03_compute_paginates_all_investors() {
     assert_eq!(client.get_payout_amount(&id, &first), 10);
 }
 
-/// L-16/M-02: batch_distribute_automatic skips non-whitelisted investors
-/// instead of paying them (claim path always enforced the whitelist).
+/// L-16/M-02: batch_distribute_automatic forfeits non-whitelisted investors —
+/// no transfer happens, the payout is marked resolved so the distribution can
+/// still reach Done, and the amount stays in the pool for the owner (claim
+/// path always enforced the whitelist).
 #[test]
-fn audit_l16_automatic_skips_non_whitelisted() {
+fn audit_l16_automatic_forfeits_non_whitelisted() {
     let e = Env::default();
     e.mock_all_auths();
     let admin = Address::generate(&e);
@@ -2238,10 +2246,14 @@ fn audit_l16_automatic_skips_non_whitelisted() {
     client.compute_payout_amounts(&id, &60);
     client.advance_distribution_state(&id, &DistributionState::Payout);
 
-    // The call succeeds but nothing is transferred to x
+    // The call succeeds but nothing is transferred to x — the entitlement is
+    // forfeited: marked resolved (has_been_paid) and the amount stays in the
+    // pool, so the distribution can still reach Done without waiting.
     client.batch_distribute_automatic(&id, &Vec::from_array(&e, [x.clone()]));
     assert_eq!(token.balance(&x), 0);
-    assert!(!client.has_been_paid(&id, &x));
+    assert!(client.has_been_paid(&id, &x));
+    client.advance_distribution_state(&id, &DistributionState::Done);
+    assert_eq!(client.get_distribution(&id).state, DistributionState::Done);
 }
 
 /// M-02: one failing recipient (e.g. frozen by the issuer) no longer reverts
@@ -2320,11 +2332,12 @@ fn audit_m02_expire_unblocks_done() {
     // b never claims -> Done stays blocked
     assert!(client.try_advance_distribution_state(&id, &DistributionState::Done).is_err());
 
-    // Deadline + expiry resolves b without a signature
+    // Deadline + expiry resolves b without a signature (FR-01: the deadline
+    // must leave at least the 7-day minimum claim period)
     let now = e.ledger().timestamp();
-    client.set_payout_deadline(&id, &(now + 100));
+    client.set_payout_deadline(&id, &(now + 8 * 86_400));
     assert!(client.try_expire_payout(&id, &b).is_err()); // too early
-    e.ledger().set_timestamp(now + 101);
+    e.ledger().set_timestamp(now + 8 * 86_400 + 1);
     client.expire_payout(&id, &b);
     assert!(client.try_claim_payout(&b, &id).is_err()); // no longer claimable
 

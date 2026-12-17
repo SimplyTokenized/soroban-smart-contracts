@@ -45,6 +45,11 @@ crowdsale/test_snapshots
 payout/test_snapshots
 docs/review_response.tex
 
+# Audit report v1.1+ and per-finding remediation docs stay local — shared
+# directly as files (confidential per auditor until upgrades are live)
+docs/audits/Final-Audit-Report-v1.1.*
+docs/audits/findings/
+
 # coverage files
 
 coverage_lcov.txt
@@ -67,3 +72,4 @@ coverage/
 # Python (monitoring e2e scripts)
 __pycache__/
 *.pyc
+docs/audits/Final-Audit-Report_8.12.2026.*

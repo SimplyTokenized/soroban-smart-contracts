@@ -3,17 +3,16 @@
 #[cfg(test)]
 extern crate std;
 
-use soroban_sdk::{contract, contractevent, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, I256, IntoVal, MuxedAddress, String, Symbol};
+use soroban_sdk::{contract, contractevent, contractimpl, contracttype, token, Address, Bytes, BytesN, Env, I256, IntoVal, MuxedAddress, String, Symbol, Val};
 use stellar_access::ownable::{self as ownable, Ownable};
 use stellar_contract_utils::pausable::{self as pausable, Pausable};
 use stellar_contract_utils::upgradeable::{self as upgradeable, Upgradeable};
 use stellar_macros::{only_owner, when_not_paused};
 
 // TTL constants for persistent storage (ledger-based)
-// Values chosen from live mainnet settings (min persistent TTL 2,073,600
-// ledgers, max entry TTL 3,110,400): extend when below ~2M, extend to the
-// maximum so entries need the fewest possible renewals.
-const MIN_TTL: u32 = 2_000_000;
+// Mainnet max entry TTL is 3,110,400 ledgers. Every touched entry is renewed
+// to the maximum — a lower threshold silently fails on fresh entries, which
+// start at min persistent TTL (~2.07M) and would age out anyway (L-06).
 const TARGET_TTL: u32 = 3_110_400;
 
 // Storage keys
@@ -30,7 +29,7 @@ const WHITELIST_REQUIRED_KEY: &str = "whitelist_required";
 const CONTRACT_VERSION_KEY: &str = "contract_version";
 
 // Contract version - increment on upgrades
-const CONTRACT_VERSION: u32 = 2;
+const CONTRACT_VERSION: u32 = 3;
 
 #[derive(Clone)]
 #[contracttype]
@@ -309,32 +308,38 @@ impl CrowdsaleContract {
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, SALE_START_KEY.as_bytes()), &start_time);
-        
+        Self::_extend_str(e, SALE_START_KEY);
+
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, SALE_END_KEY.as_bytes()), &end_time);
-        
+        Self::_extend_str(e, SALE_END_KEY);
+
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, PRICE_NUM_KEY.as_bytes()), &price_numerator);
-        
+        Self::_extend_str(e, PRICE_NUM_KEY);
+
         e.storage()
             .persistent()
             .set(
                 &Bytes::from_slice(e, PRICE_DEN_KEY.as_bytes()),
                 &price_denominator,
             );
-        
+        Self::_extend_str(e, PRICE_DEN_KEY);
+
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, GLOBAL_CAP_KEY.as_bytes()), &global_cap);
-        
+        Self::_extend_str(e, GLOBAL_CAP_KEY);
+
         e.storage()
             .persistent()
             .set(
                 &Bytes::from_slice(e, MIN_TOKENS_KEY.as_bytes()),
                 &min_tokens_received,
             );
+        Self::_extend_str(e, MIN_TOKENS_KEY);
 
         SaleOpenedEvent {
             config: SaleConfig {
@@ -353,9 +358,7 @@ impl CrowdsaleContract {
     #[only_owner]
     pub fn support_asset(e: &Env, asset_contract: Address, enabled: bool) {
         Self::_bump_ttl(e);
-        e.storage()
-            .persistent()
-            .set(&DataKey::SupportedAsset(asset_contract.clone()), &enabled);
+        Self::_set_dk(e, &DataKey::SupportedAsset(asset_contract.clone()), &enabled);
 
         AssetSupportedEvent {
             asset_contract: asset_contract.clone(),
@@ -392,9 +395,7 @@ impl CrowdsaleContract {
             decimals,
         };
 
-        e.storage()
-            .persistent()
-            .set(&DataKey::AssetRate(asset_contract.clone()), &rate);
+        Self::_set_dk(e, &DataKey::AssetRate(asset_contract.clone()), &rate);
 
         AssetRateSetEvent {
             asset_contract: asset_contract.clone(),
@@ -429,16 +430,11 @@ impl CrowdsaleContract {
         // L-12: the payment asset must be a token contract
         token::Client::new(e, &asset_contract).decimals();
 
+        Self::_bump_ttl(e);
         // Store oracle configuration
-        e.storage()
-            .persistent()
-            .set(&DataKey::AssetRateSource(asset_contract.clone()), &RateSource::Oracle);
-        e.storage()
-            .persistent()
-            .set(&DataKey::OracleAddress(asset_contract.clone()), &oracle_address);
-        e.storage()
-            .persistent()
-            .set(&DataKey::OracleAssetCode(asset_contract.clone()), &asset);
+        Self::_set_dk(e, &DataKey::AssetRateSource(asset_contract.clone()), &RateSource::Oracle);
+        Self::_set_dk(e, &DataKey::OracleAddress(asset_contract.clone()), &oracle_address);
+        Self::_set_dk(e, &DataKey::OracleAssetCode(asset_contract.clone()), &asset);
 
         AssetOracleConfiguredEvent {
             asset_contract: asset_contract.clone(),
@@ -452,9 +448,7 @@ impl CrowdsaleContract {
     #[only_owner]
     pub fn set_asset_manual(e: &Env, asset_contract: Address) {
         Self::_bump_ttl(e);
-        e.storage()
-            .persistent()
-            .set(&DataKey::AssetRateSource(asset_contract.clone()), &RateSource::Manual);
+        Self::_set_dk(e, &DataKey::AssetRateSource(asset_contract.clone()), &RateSource::Manual);
 
         AssetManualModeEvent {
             asset_contract: asset_contract.clone(),
@@ -468,9 +462,7 @@ impl CrowdsaleContract {
     pub fn set_whitelist(e: &Env, buyer: Address, whitelisted: bool) {
         Self::_bump_ttl(e);
         if whitelisted {
-            e.storage()
-                .persistent()
-                .set(&DataKey::Whitelist(buyer.clone()), &true);
+            Self::_set_dk(e, &DataKey::Whitelist(buyer.clone()), &true);
         } else {
             e.storage()
                 .persistent()
@@ -491,6 +483,7 @@ impl CrowdsaleContract {
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), &required);
+        Self::_extend_str(e, WHITELIST_REQUIRED_KEY);
 
         WhitelistRequirementUpdatedEvent { required }.publish(e);
     }
@@ -502,9 +495,7 @@ impl CrowdsaleContract {
             panic!("Invalid cap: cannot be negative");
         }
         Self::_bump_ttl(e);
-        e.storage()
-            .persistent()
-            .set(&DataKey::UserCap(buyer.clone()), &cap);
+        Self::_set_dk(e, &DataKey::UserCap(buyer.clone()), &cap);
 
         UserCapUpdated {
             buyer: buyer.clone(),
@@ -523,6 +514,7 @@ impl CrowdsaleContract {
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, TREASURY_KEY.as_bytes()), &new_treasury);
+        Self::_extend_str(e, TREASURY_KEY);
 
         TreasuryUpdatedEvent {
             treasury: new_treasury,
@@ -544,6 +536,7 @@ impl CrowdsaleContract {
         e.storage()
             .persistent()
             .set(&Bytes::from_slice(e, TOTAL_SOLD_KEY.as_bytes()), &0i128);
+        Self::_extend_str(e, TOTAL_SOLD_KEY);
 
         // Emit event for audit trail
         EmergencySaleResetEvent { reset: true, reason }.publish(e);
@@ -585,28 +578,30 @@ impl CrowdsaleContract {
             .persistent()
             .get(&DataKey::SupportedAsset(asset_contract.clone()))
             .unwrap_or(false);
-        
+
         if !asset_enabled {
             panic!("Asset not supported");
         }
-        
+        Self::_extend_dk(e, &DataKey::SupportedAsset(asset_contract.clone()));
+
         // Check whitelist (only if required)
         let whitelist_required: bool = e
             .storage()
             .persistent()
             .get(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()))
             .unwrap_or(false);
-        
+
         if whitelist_required {
             let whitelisted: bool = e
                 .storage()
                 .persistent()
                 .get(&DataKey::Whitelist(buyer.clone()))
                 .unwrap_or(false);
-            
+
             if !whitelisted {
                 panic!("not whitelisted");
             }
+            Self::_extend_dk(e, &DataKey::Whitelist(buyer.clone()));
         }
         
         // Calculate tokens based on rate source (shared logic with calculate_tokens)
@@ -636,6 +631,7 @@ impl CrowdsaleContract {
         }
 
         // Check user cap
+        Self::_extend_dk(e, &DataKey::UserCap(buyer.clone()));
         let user_cap: i128 = e
             .storage()
             .persistent()
@@ -694,19 +690,19 @@ impl CrowdsaleContract {
         );
         
         // Update state
-        e.storage()
-            .persistent()
-            .set(
-                &DataKey::UserAllocation(buyer.clone()),
-                &(user_allocation + tokens),
-            );
-        
+        Self::_set_dk(
+            e,
+            &DataKey::UserAllocation(buyer.clone()),
+            &(user_allocation + tokens),
+        );
+
         e.storage()
             .persistent()
             .set(
                 &Bytes::from_slice(e, TOTAL_SOLD_KEY.as_bytes()),
                 &(total_sold + tokens),
             );
+        Self::_extend_str(e, TOTAL_SOLD_KEY);
 
         TokensPurchasedEvent {
             buyer: buyer.clone(),
@@ -745,10 +741,16 @@ impl CrowdsaleContract {
             amount_i256.div(&I256::from_i128(e, 10i128.pow(payment_decimals - sale_decimals)))
         };
 
+        let rate_source_key = DataKey::AssetRateSource(asset_contract.clone());
+        Self::_extend_dk(e, &rate_source_key);
         match e.storage().persistent().get::<DataKey, RateSource>(
-            &DataKey::AssetRateSource(asset_contract.clone())
+            &rate_source_key
         ) {
             Some(RateSource::Oracle) => {
+                Self::_extend_dk(e, &DataKey::OracleAddress(asset_contract.clone()));
+                Self::_extend_dk(e, &DataKey::OracleAssetCode(asset_contract.clone()));
+                Self::_extend_str(e, PRICE_NUM_KEY);
+                Self::_extend_str(e, PRICE_DEN_KEY);
                 // Fetch price from SEP-40 oracle
                 let oracle_address = e.storage().persistent()
                     .get(&DataKey::OracleAddress(asset_contract.clone()))
@@ -816,6 +818,7 @@ impl CrowdsaleContract {
                 // Every supported asset needs an explicit rate — there is no
                 // global-price fallback, so a missing configuration fails
                 // loudly instead of mispricing (L-15).
+                Self::_extend_dk(e, &DataKey::AssetRate(asset_contract.clone()));
                 let asset_rate = e.storage().persistent()
                     .get::<DataKey, AssetRate>(&DataKey::AssetRate(asset_contract.clone()))
                     .ok_or("Asset rate not configured")?;
@@ -896,7 +899,7 @@ impl CrowdsaleContract {
             .unwrap();
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
         required
     }
 
@@ -914,9 +917,46 @@ impl CrowdsaleContract {
 
     /// Extend the contract instance (and WASM code) TTL plus this call's TTL.
     /// Called from every state-changing entry point so normal operation keeps
-    /// the contract alive.
+    /// the contract alive. Also extends the bounded config records so
+    /// persistent data outlives ledger pruning (L-06).
     fn _bump_ttl(e: &Env) {
-        e.storage().instance().extend_ttl(MIN_TTL, TARGET_TTL);
+        e.storage().instance().extend_ttl(TARGET_TTL, TARGET_TTL);
+        for key in [
+            TOKEN_CONTRACT_KEY,
+            TREASURY_KEY,
+            SALE_START_KEY,
+            SALE_END_KEY,
+            PRICE_NUM_KEY,
+            PRICE_DEN_KEY,
+            GLOBAL_CAP_KEY,
+            TOTAL_SOLD_KEY,
+            MIN_TOKENS_KEY,
+            WHITELIST_REQUIRED_KEY,
+            CONTRACT_VERSION_KEY,
+        ] {
+            Self::_extend_str(e, key);
+        }
+    }
+
+    /// Extend a persistent Bytes-keyed entry if it exists (L-06).
+    fn _extend_str(e: &Env, key: &str) {
+        let k = Bytes::from_slice(e, key.as_bytes());
+        if e.storage().persistent().has(&k) {
+            e.storage().persistent().extend_ttl(&k, TARGET_TTL, TARGET_TTL);
+        }
+    }
+
+    /// Extend a persistent DataKey entry if it exists (L-06).
+    fn _extend_dk(e: &Env, key: &DataKey) {
+        if e.storage().persistent().has(key) {
+            e.storage().persistent().extend_ttl(key, TARGET_TTL, TARGET_TTL);
+        }
+    }
+
+    /// Write a persistent DataKey entry and renew its TTL (L-06).
+    fn _set_dk<V: IntoVal<Env, Val>>(e: &Env, key: &DataKey, value: &V) {
+        e.storage().persistent().set(key, value);
+        Self::_extend_dk(e, key);
     }
 
     pub fn is_asset_supported(e: &Env, asset_contract: Address) -> bool {
@@ -949,7 +989,7 @@ impl CrowdsaleContract {
             .unwrap();
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, TOKEN_CONTRACT_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, TOKEN_CONTRACT_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
         token_contract
     }
 
@@ -960,7 +1000,7 @@ impl CrowdsaleContract {
             .unwrap();
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, TREASURY_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, TREASURY_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
         treasury
     }
 

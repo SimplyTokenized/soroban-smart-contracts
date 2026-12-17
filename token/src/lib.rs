@@ -12,16 +12,15 @@ use stellar_tokens::fungible::{
 };
 
 // TTL constants for persistent storage (ledger-based)
-// Values chosen from live mainnet settings (min persistent TTL 2,073,600
-// ledgers, max entry TTL 3,110,400): extend when below ~2M, extend to the
-// maximum so entries need the fewest possible renewals.
-const MIN_TTL: u32 = 2_000_000;
+// Mainnet max entry TTL is 3,110,400 ledgers. Every touched entry is renewed
+// to the maximum — a lower threshold silently fails on fresh entries, which
+// start at min persistent TTL (~2.07M) and would age out anyway (L-06).
 const TARGET_TTL: u32 = 3_110_400;
 const WHITELIST_REQUIRED_KEY: &str = "whitelist_required";
 const CONTRACT_VERSION_KEY: &str = "contract_version";
 
 // Contract version - increment on upgrades
-const CONTRACT_VERSION: u32 = 2;
+const CONTRACT_VERSION: u32 = 3;
 
 // Maximum allowed token decimals (guards deployment misconfiguration)
 const MAX_DECIMALS: u32 = 18;
@@ -99,7 +98,7 @@ impl TokenContract {
             .set(&DataKey::Cap, &cap);
         e.storage()
             .persistent()
-            .extend_ttl(&DataKey::Cap, MIN_TTL, TARGET_TTL);
+            .extend_ttl(&DataKey::Cap, TARGET_TTL, TARGET_TTL);
 
         // Owner is a minter by default with TTL extension
         e.storage()
@@ -107,7 +106,7 @@ impl TokenContract {
             .set(&DataKey::MinterRole(owner.clone()), &true);
         e.storage()
             .persistent()
-            .extend_ttl(&DataKey::MinterRole(owner.clone()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&DataKey::MinterRole(owner.clone()), TARGET_TTL, TARGET_TTL);
 
         // Owner is automatically whitelisted for KYC/MiCA compliance with TTL extension
         e.storage()
@@ -115,7 +114,7 @@ impl TokenContract {
             .set(&DataKey::Whitelist(owner.clone()), &true);
         e.storage()
             .persistent()
-            .extend_ttl(&DataKey::Whitelist(owner.clone()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&DataKey::Whitelist(owner.clone()), TARGET_TTL, TARGET_TTL);
 
         // Whitelist requirement (configurable at deployment, defaults to false)
         e.storage()
@@ -161,6 +160,7 @@ impl TokenContract {
 
         // Check cap using the tracked total supply with overflow protection
         let total_supply = total_supply::total_supply(e);
+        Self::_extend_key(e, &DataKey::Cap);
         let cap: i128 = e
             .storage()
             .persistent()
@@ -197,7 +197,7 @@ impl TokenContract {
             .set(&DataKey::MinterRole(account.clone()), &enabled);
         e.storage()
             .persistent()
-            .extend_ttl(&DataKey::MinterRole(account.clone()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&DataKey::MinterRole(account.clone()), TARGET_TTL, TARGET_TTL);
 
         // Emit minter role change event
         MinterRoleEvent {
@@ -245,7 +245,7 @@ impl TokenContract {
             .set(&DataKey::Cap, &new_cap);
         e.storage()
             .persistent()
-            .extend_ttl(&DataKey::Cap, MIN_TTL, TARGET_TTL);
+            .extend_ttl(&DataKey::Cap, TARGET_TTL, TARGET_TTL);
 
         // Emit cap change event
         CapChangeEvent { new_cap }.publish(e);
@@ -261,7 +261,7 @@ impl TokenContract {
                 .set(&DataKey::Whitelist(account.clone()), &true);
             e.storage()
                 .persistent()
-                .extend_ttl(&DataKey::Whitelist(account.clone()), MIN_TTL, TARGET_TTL);
+                .extend_ttl(&DataKey::Whitelist(account.clone()), TARGET_TTL, TARGET_TTL);
         } else {
             e.storage()
                 .persistent()
@@ -295,7 +295,7 @@ impl TokenContract {
         if has_role {
             e.storage()
                 .persistent()
-                .extend_ttl(&DataKey::MinterRole(account.clone()), MIN_TTL, TARGET_TTL);
+                .extend_ttl(&DataKey::MinterRole(account.clone()), TARGET_TTL, TARGET_TTL);
         }
         has_role || ownable::get_owner(e).as_ref() == Some(&account)
     }
@@ -309,7 +309,7 @@ impl TokenContract {
         if whitelisted {
             e.storage()
                 .persistent()
-                .extend_ttl(&DataKey::Whitelist(account), MIN_TTL, TARGET_TTL);
+                .extend_ttl(&DataKey::Whitelist(account), TARGET_TTL, TARGET_TTL);
         }
         whitelisted
     }
@@ -334,7 +334,7 @@ impl TokenContract {
             .unwrap(); // Panic on expiry for compliance-critical key
         e.storage()
             .persistent()
-            .extend_ttl(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), MIN_TTL, TARGET_TTL);
+            .extend_ttl(&Bytes::from_slice(e, WHITELIST_REQUIRED_KEY.as_bytes()), TARGET_TTL, TARGET_TTL);
         required
     }
 
@@ -352,9 +352,27 @@ impl TokenContract {
 
     /// Extend the contract instance (and WASM code) TTL plus this call's TTL.
     /// Called from every state-changing entry point so normal operation keeps
-    /// the contract alive.
+    /// the contract alive. Also extends the bounded config keys (L-06).
     fn _bump_ttl(e: &Env) {
-        e.storage().instance().extend_ttl(MIN_TTL, TARGET_TTL);
+        e.storage().instance().extend_ttl(TARGET_TTL, TARGET_TTL);
+        Self::_extend_key(e, &DataKey::Cap);
+        Self::_extend_str(e, WHITELIST_REQUIRED_KEY);
+        Self::_extend_str(e, CONTRACT_VERSION_KEY);
+    }
+
+    /// Extend a persistent Bytes-keyed entry if it exists (L-06).
+    fn _extend_str(e: &Env, key: &str) {
+        let k = Bytes::from_slice(e, key.as_bytes());
+        if e.storage().persistent().has(&k) {
+            e.storage().persistent().extend_ttl(&k, TARGET_TTL, TARGET_TTL);
+        }
+    }
+
+    /// Extend a persistent DataKey entry if it exists (L-06).
+    fn _extend_key(e: &Env, key: &DataKey) {
+        if e.storage().persistent().has(key) {
+            e.storage().persistent().extend_ttl(key, TARGET_TTL, TARGET_TTL);
+        }
     }
 }
 
