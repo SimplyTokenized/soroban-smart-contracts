@@ -144,7 +144,8 @@ fn authorization_matrix() {
     case!(rep, e, "payout", "advance_distribution_state → Compute", labels, [owner], po.try_advance_distribution_state(&d1, &St::Compute));
     case!(rep, e, "payout", "compute_payout_amounts", labels, [owner], po.try_compute_payout_amounts(&d1, &60));
     case!(rep, e, "payout", "advance_distribution_state → Payout", labels, [owner], po.try_advance_distribution_state(&d1, &St::Payout));
-    case!(rep, e, "payout", "set_payout_deadline (v2)", labels, [owner], po.try_set_payout_deadline(&d1, &u64::MAX));
+    // FR-09: the deadline is capped at ~1 year — u64::MAX is no longer valid input.
+    case!(rep, e, "payout", "set_payout_deadline (v2)", labels, [owner], po.try_set_payout_deadline(&d1, &(e.ledger().timestamp() + 30 * 86_400)));
     // expire_payout on a separate distribution d3 (inv1 Claim, unpaid, deadline passed)
     { e.mock_all_auths();
       let d3 = po.create_distribution(&seq, &ptok);
@@ -157,6 +158,8 @@ fn authorization_matrix() {
       let dl = e.ledger().timestamp() + 7 * 86_400;
       po.set_payout_deadline(&d3, &dl); e.ledger().set_timestamp(dl);
       case!(rep, e, "payout", "expire_payout (v2)", labels, [owner], po.try_expire_payout(&d3, &inv1)); }
+    // FR-08: forfeit_payout resolves one named investor (inv2) without a transfer
+    case!(rep, e, "payout", "forfeit_payout (FR-08)", labels, [owner], po.try_forfeit_payout(&d1, &inv2));
     case!(rep, e, "payout", "add_to_whitelist", labels, [owner], po.try_add_to_whitelist(&inv1));
     case!(rep, e, "payout", "remove_from_whitelist", labels, [owner], po.try_remove_from_whitelist(&inv1));
     case!(rep, e, "payout", "update_whitelist_requirement", labels, [owner], po.try_update_whitelist_requirement(&false));

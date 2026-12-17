@@ -50,6 +50,9 @@ const MAX_TTL_BATCH: u64 = 20;
 // Without a floor, a deadline only seconds in the future is equivalent to the
 // past-deadline attack: set it, wait a moment, expire every unclaimed payout.
 const MIN_CLAIM_PERIOD_SECS: u64 = 7 * 86_400;
+// FR-09: the deadline setter is monotonic-later, so a deadline entered too
+// far ahead (e.g. in milliseconds) could never be corrected — cap the horizon.
+const MAX_DEADLINE_HORIZON_SECS: u64 = 366 * 86_400;
 
 // Distribution modes
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -298,6 +301,15 @@ pub struct PayoutExpired {
     pub amount: i128,
 }
 
+#[contractevent(topics = ["payout_skipped"], data_format = "vec")]
+#[derive(Clone)]
+pub struct PayoutSkipped {
+    #[topic]
+    pub distribution_id: u64,
+    pub investor: Address,
+    pub amount: i128,
+}
+
 #[contractevent(topics = ["payout_forfeited"], data_format = "vec")]
 #[derive(Clone)]
 pub struct PayoutForfeited {
@@ -501,6 +513,18 @@ impl PayoutContract {
                 .unwrap_or(false);
             if !finalized {
                 panic!("Snapshot not finalized: call finalize_snapshot first");
+            }
+            // FR-05 (follow-up): the totals can be changed again after
+            // finalize_snapshot, so re-check them at the gate — a Proportional
+            // distribution entering Compute with an empty snapshot or a
+            // missing total locks its funds permanently.
+            if distribution.distribution_mode == DistributionMode::Proportional {
+                if distribution.total_snapshot_balance <= 0 {
+                    panic!("Snapshot total is zero: register investors first");
+                }
+                if distribution.total_distribution_amount <= 0 {
+                    panic!("Total distribution amount not set");
+                }
             }
         }
 
@@ -1720,8 +1744,9 @@ impl PayoutContract {
     /// Batch distribute automatic payouts (Automatic method)
     /// Skips — never reverts on — an individual investor whose transfer fails
     /// (frozen/no trustline), emitting a payout_failed event (M-02). A
-    /// non-whitelisted investor forfeits their payout: resolved without a
-    /// transfer, funds stay in the pool, payout_forfeited emitted (L-16).
+    /// non-whitelisted investor is skipped too (payout_skipped, FR-08): their
+    /// payout stays claimable if re-whitelisted; forfeiting it permanently is
+    /// the separate owner call forfeit_payout.
     #[only_owner]
     pub fn batch_distribute_automatic(
         e: &Env,
@@ -1788,10 +1813,12 @@ impl PayoutContract {
                 continue; // Skip if no amount
             }
 
-            // Whitelist check, matching claim_payout (L-16): a de-whitelisted
-            // investor forfeits the payout — resolved without a transfer, the
-            // amount stays in the pool for withdraw_unclaimed, and a
-            // payout_forfeited event makes the decision auditable.
+            // Whitelist check, matching claim_payout: a non-whitelisted
+            // investor is skipped — NOT resolved — so their payout stays
+            // claimable if they are re-whitelisted (FR-08: this also covers
+            // investors who were never whitelisted). Permanently resolving a
+            // payout without a transfer is the explicit owner action
+            // forfeit_payout.
             if require_whitelist {
                 let whitelisted: bool = e
                     .storage()
@@ -1799,8 +1826,7 @@ impl PayoutContract {
                     .get(&DataKey::Whitelist(investor.clone()))
                     .unwrap_or(false);
                 if !whitelisted {
-                    Self::_mark_paid(e, distribution_id, &investor);
-                    PayoutForfeited {
+                    PayoutSkipped {
                         distribution_id,
                         investor: investor.clone(),
                         amount: payout_amount,
@@ -1940,10 +1966,10 @@ impl PayoutContract {
             .get(&DataKey::Distribution(distribution_id))
             .unwrap_or_else(|| panic!("Distribution not found"));
 
-        if distribution.state != DistributionState::Compute
-            && distribution.state != DistributionState::Payout
-        {
-            panic!("Deadline can only be set while Compute or Payout");
+        // FR-01 (follow-up): a deadline set during Compute can pass before
+        // investors are able to claim — allow it only in the Payout state.
+        if distribution.state != DistributionState::Payout {
+            panic!("Deadline can only be set while Payout");
         }
         Self::_reject_legacy_distribution(e, distribution_id, &distribution);
 
@@ -1952,6 +1978,12 @@ impl PayoutContract {
         // expire every unclaimed payout at once.
         if deadline < e.ledger().timestamp() + MIN_CLAIM_PERIOD_SECS {
             panic!("Deadline must leave the minimum claim period");
+        }
+        // FR-09: an upper bound — the setter is monotonic-later, so a deadline
+        // accidentally set far ahead (e.g. entered in milliseconds) could
+        // never be corrected.
+        if deadline > e.ledger().timestamp() + MAX_DEADLINE_HORIZON_SECS {
+            panic!("Deadline too far in the future");
         }
         if let Some(existing) = e
             .storage()
@@ -2020,6 +2052,54 @@ impl PayoutContract {
         Self::_mark_paid(e, distribution_id, &investor);
 
         PayoutExpired {
+            distribution_id,
+            investor: investor.clone(),
+            amount: payout_amount,
+        }
+        .publish(e);
+    }
+
+    /// Forfeit one named investor's payout (owner only, FR-08). Resolves the
+    /// investor WITHOUT a transfer: the amount stays in the pool and is
+    /// recoverable via withdraw_unclaimed once the distribution is Done, and
+    /// the payout_forfeited event records the decision. Use this for an
+    /// investor who must no longer be paid (e.g. removed from the whitelist);
+    /// the automatic batch only *skips* non-whitelisted investors, so their
+    /// payout remains restorable — forfeiture is irreversible.
+    #[only_owner]
+    pub fn forfeit_payout(e: &Env, distribution_id: u64, investor: Address) {
+        let distribution: Distribution = e
+            .storage()
+            .persistent()
+            .get(&DataKey::Distribution(distribution_id))
+            .unwrap_or_else(|| panic!("Distribution not found"));
+
+        if distribution.state != DistributionState::Payout {
+            panic!("Distribution not in Payout state");
+        }
+        Self::_reject_legacy_distribution(e, distribution_id, &distribution);
+
+        let already_paid: bool = e
+            .storage()
+            .persistent()
+            .get(&DataKey::PaidOut(distribution_id, investor.clone()))
+            .unwrap_or(false);
+        if already_paid {
+            panic!("Payout already resolved");
+        }
+        let payout_amount: i128 = e
+            .storage()
+            .persistent()
+            .get(&DataKey::PayoutAmount(distribution_id, investor.clone()))
+            .unwrap_or(0i128);
+        if payout_amount <= 0 {
+            panic!("Nothing to forfeit");
+        }
+
+        Self::_bump_ttl(e);
+        Self::_mark_paid(e, distribution_id, &investor);
+
+        PayoutForfeited {
             distribution_id,
             investor: investor.clone(),
             amount: payout_amount,

@@ -60,6 +60,10 @@
         "expression": null
       },
       {
+        "signature": "forfeit_payout(U64,Address)",
+        "expression": null
+      },
+      {
         "signature": "compute_payout_amounts(U64,U64)",
         "expression": null
       },

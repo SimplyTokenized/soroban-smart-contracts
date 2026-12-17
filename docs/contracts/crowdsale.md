@@ -16,7 +16,7 @@ Two pricing modes per payment asset:
 |---|---|
 | Crate | `crowdsale` |
 | Source | `crowdsale/src/lib.rs` |
-| Contract version | `1` (see `version()`) |
+| Contract version | `3` (see `version()`) |
 | OZ components | `stellar-access` (Ownable), `stellar-contract-utils` (Pausable, Upgradeable) — v0.8.0 |
 
 ## Roles & Access Control
@@ -248,13 +248,13 @@ token `transfer`/`mint` failures (insufficient balance, crowdsale not a minter, 
 | `user_allocation(buyer: Address) -> I128` | per-user cumulative | |
 | `is_whitelisted(buyer: Address) -> Bool` | | |
 | `is_whitelist_required() -> Bool` | | **Panics if key expired** (fail-closed) |
-| `version() -> U32` | `1` | |
+| `version() -> U32` | `3` | |
 | `is_asset_supported(asset: Address) -> Bool` | | |
 | `get_asset_rate_source(asset) -> RateSource` | `Manual` if unset | |
 | `get_asset_oracle_config(asset) -> Option<(Address, Asset)>` | `(oracle_addr, asset_code)` | |
 | `token_contract() -> Address` | | **Panics if unset**; extends TTL |
 | `treasury() -> Address` | | **Panics if unset**; extends TTL |
-| `calculate_tokens(asset, payment_amount: I128) -> I128` | quote | Normalizes payment to 18 dp; returns `0` on failure — see Pricing Math |
+| `calculate_tokens(asset, payment_amount: I128) -> I128` | quote | Normalizes payment to the sale token's decimals; returns `0` on failure — see Pricing Math |
 | `get_asset_rate(asset) -> AssetRate` | `(0, 1, 0)` if unset | |
 | `has_asset_rate(asset) -> Bool` | | |
 

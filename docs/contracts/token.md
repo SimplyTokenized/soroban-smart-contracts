@@ -14,7 +14,7 @@ of the standard token interface:
 |---|---|
 | Crate | `token` |
 | Source | `token/src/lib.rs` |
-| Contract version | `1` (see `version()`) |
+| Contract version | `3` (see `version()`) |
 | OZ components | `stellar-tokens` (Fungible Base + Burnable + TotalSupply via `Compose`), `stellar-access` (Ownable), `stellar-contract-utils` (Pausable, Upgradeable) — all v0.8.0 |
 
 ## Roles & Access Control
@@ -52,7 +52,7 @@ Byte-string keys (persistent storage):
 
 All balance, allowance, and metadata storage is managed by OZ `Base` (instance/persistent
 storage internal to the library). Compliance-critical keys get TTL extensions
-(`MIN_TTL = 1_000_000`, `TARGET_TTL = 1_500_000` ledgers) on write and read.
+(`TARGET_TTL = 3_110_400` ledgers, the mainnet maximum) on write and read.
 
 ## API Reference
 
@@ -159,7 +159,7 @@ Toggles whitelist enforcement for `mint`, `transfer`, `transfer_from`, `burn`, `
 | `is_minter(account: Address) -> Bool` | minter membership | `false` if unset; extends TTL when `true` |
 | `is_whitelisted(account: Address) -> Bool` | whitelist membership | `false` if unset; extends TTL when `true` |
 | `is_whitelist_required() -> Bool` | enforcement flag | **Panics if the key has expired** (deliberate — compliance-critical keys fail closed) |
-| `version() -> U32` | contract version | Currently `1` |
+| `version() -> U32` | contract version | Currently `3` |
 
 ### Standard Token Interface (inherited from OZ `FungibleToken` / `FungibleBurnable`)
 

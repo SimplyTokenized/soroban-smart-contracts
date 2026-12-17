@@ -225,14 +225,17 @@ contract invoke`/`simulateTransaction` previews errors without cost.
   proportional compute ≤ 60/call (call repeatedly, the cursor persists),
   automatic distribution ≤ 30/call, mark-paid ≤ 80/call, manual amounts
   ≤ 50/call.
-- **Unclaimed payouts** — set a deadline with `set_payout_deadline` (Compute
-  or Payout); the deadline must leave **≥ 7 days** of claim window from now and
-  can only be moved *later*. After it passes the owner can `expire_payout` per
-  investor so a single unresponsive claimer cannot block the Done transition.
+- **Unclaimed payouts** — set a deadline with `set_payout_deadline` (Payout
+  state only); the deadline must leave **≥ 7 days** of claim window from now,
+  be at most **~1 year** ahead, and can only be moved *later*. After it passes
+  the owner can `expire_payout` per investor so a single unresponsive claimer
+  cannot block the Done transition.
 - **De-whitelisted investors** — with `require_whitelist` on, a removed
-  investor's Automatic payout is *forfeited* (resolved via `payout_forfeited`,
-  amount stays in the pool for `withdraw_unclaimed`); a Claim investor is
-  rejected at claim and resolves via `expire_payout`.
+  investor's Automatic payout is *skipped* by `batch_distribute_automatic`
+  (`payout_skipped`, restorable if re-whitelisted); the owner resolves them
+  permanently with `forfeit_payout` (amount stays in the pool for
+  `withdraw_unclaimed`); a Claim investor is rejected at claim and resolves
+  via `expire_payout`.
 - **Upgrading the payout contract** — v2+ rejects distributions created before
   the upgrade that are still open ("Pre-v2 distribution cannot continue under
   v2"). Upgrade only when every distribution is `Done` — the legacy `Done`

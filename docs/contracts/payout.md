@@ -13,7 +13,7 @@ of three methods — investor **claim**, **automatic** batch transfer, or **bank
 |---|---|
 | Crate | `payout` |
 | Source | `payout/src/lib.rs` |
-| Contract version | `1` (see `version()`) |
+| Contract version | `3` (see `version()`) |
 | OZ components | `stellar-access` (Ownable), `stellar-contract-utils` (Pausable, Upgradeable) — v0.8.0 |
 | Deep-dive design doc | [`docs/PAYOUT_SPECIFICATION.md`](../PAYOUT_SPECIFICATION.md) |
 
@@ -69,9 +69,12 @@ automatic ≤ 30, mark-paid ≤ 80, manual ≤ 50 (sized to the ledger footprint
 limit — see source comments).
 
 **State machine:** `Setup → Compute → Payout → Done` only (forward, single-step).
-`→Compute` requires `finalize_snapshot`; `→Payout` requires amounts computed
-(Proportional) and funding covering the on-chain total; `→Done` requires every
-investor with a positive payout amount to be marked paid.
+`→Compute` requires `finalize_snapshot` and (Proportional) re-checks
+`total_snapshot_balance > 0` and `total_distribution_amount > 0` — the totals
+can change after finalize, so they are verified again at the gate (FR-05);
+`→Payout` requires amounts computed (Proportional) and funding covering the
+on-chain total; `→Done` requires every investor with a positive payout amount
+to be marked paid.
 
 **Fund accounting:** each distribution has a per-token pool
 (`DistributionFunds`), decremented on every payout — funds cannot leak across
@@ -257,7 +260,7 @@ set_manual_payout_amounts(distribution_id: U64, investors: Vec<Address>,
                           amounts: Vec<I128>)
 ```
 
-Exact per-investor amounts. Batch ≤ 200.
+Exact per-investor amounts. Batch ≤ 50.
 
 **Event:** `(manual_payout_amounts_set, id)` → `investor_count`
 
@@ -290,15 +293,16 @@ Pays listed investors with `Automatic` preference. **Skips** (no panic) investor
 who are not Automatic, already paid, have no amount, or whose token transfer
 fails (e.g. issuer-frozen) — one bad recipient never halts the batch.
 
-**Whitelist forfeit (L-16, decided semantics):** a non-whitelisted investor is
-**resolved, not paid** — marked `PaidOut`, counted in `PaidCount` when their
-amount is > 0, emits `payout_forfeited` with the amount; the amount stays in
-the pool for `withdraw_unclaimed` after `Done`. Forfeiture does not re-pay if
-they are re-whitelisted.
+**Whitelist skip (FR-08):** a non-whitelisted investor is **skipped, not
+resolved** — emits `payout_skipped` with the amount; the payout stays
+claimable if they are re-whitelisted (this also protects investors who were
+never whitelisted). Resolving a payout without a transfer is the separate,
+explicit owner call `forfeit_payout`.
 
 **Events:** `(payout_marked_as_paid, id)` → `(investor, amount)` per paid
-investor · `(payout_forfeited, id)` → `{investor, amount}` per forfeited
-investor · `(payout_failed, id)` → `{investor, amount}` on transfer failure
+investor · `(payout_skipped, id)` → `{investor, amount}` per skipped
+non-whitelisted investor · `(payout_failed, id)` → `{investor, amount}` on
+transfer failure
 
 #### `batch_mark_payout_as_paid` — owner
 
@@ -320,23 +324,43 @@ expire_payout(distribution_id: U64, investor: Address)
 ```
 
 The M-02 escape hatch for unresponsive claimers: set a deadline while the
-distribution is in `Compute` or `Payout`; after it passes, `expire_payout`
+distribution is in `Payout` (FR-01: a deadline set during `Compute` could
+pass before investors are able to claim); after it passes, `expire_payout`
 resolves one unpaid investor (marks them paid — they can no longer claim) and
 their amount stays in the pool, recoverable via `withdraw_unclaimed` once the
 distribution reaches `Done`.
 
-The deadline must leave **≥ 7 days** of claim window from the current ledger
-time (`MIN_CLAIM_PERIOD_SECS`), and an existing deadline can only be moved
+The deadline must leave **≥ 7 days** of claim window and be at most **~1 year
+(366 days)** ahead of the current ledger time (`MIN_CLAIM_PERIOD_SECS` /
+`MAX_DEADLINE_HORIZON_SECS`), and an existing deadline can only be moved
 **later** (FR-01: a past or imminent deadline could expire every unclaimed
-payout at once).
+payout at once; FR-09: the upper bound exists because the setter is
+monotonic-later — a deadline entered too far ahead could never be corrected).
 
-**Panics:** `"Deadline can only be set while Compute or Payout"` ·
-`"Deadline must leave the minimum claim period"` ·
-`"Deadline can only be moved later"` · `"Payout deadline not set"` ·
-`"Payout deadline has not passed"` · `"No payout amount"` · `"Already paid out"`
+**Panics:** `"Deadline can only be set while Payout"` ·
+`"Deadline must leave the minimum claim period"` · `"Deadline too far in the
+future"` · `"Deadline can only be moved later"` · `"Payout deadline not
+set"` · `"Payout deadline has not passed"` · `"No payout amount"` · `"Already
+paid out"`
 
 **Events:** `(payout_deadline_set, id)` → `{distribution_id, deadline}` ·
 `(payout_expired, id)` → `{distribution_id, investor, amount}`
+
+#### `forfeit_payout` — owner, `Payout` state
+
+```text
+forfeit_payout(distribution_id: U64, investor: Address)
+```
+
+Permanently resolves one named investor **without** a transfer (FR-08): marks
+them paid, counts `PaidCount`, emits `payout_forfeited`; the amount stays in
+the pool for `withdraw_unclaimed` after `Done`. Use for an investor who must
+no longer be paid (e.g. removed from the whitelist) — automatic batches only
+*skip* non-whitelisted investors, so forfeiture is the explicit, irreversible
+decision.
+
+**Panics:** `"Distribution not found"` · `"Distribution not in Payout
+state"` · `"Payout already resolved"` · `"Nothing to forfeit"`
 
 ### Whitelist (Owner Only)
 
@@ -347,8 +371,8 @@ update_whitelist_requirement(required: Bool)
 ```
 
 When `require_whitelist`, `claim_payout` rejects non-whitelisted investors and
-`batch_distribute_automatic` *forfeits* them (resolved + `payout_forfeited`,
-amount stays in the pool — L-16).
+`batch_distribute_automatic` *skips* them (`payout_skipped`, restorable —
+FR-08); `forfeit_payout` resolves one permanently.
 
 **Events:** `(whitelist_updated, account)` → `WhitelistUpdatedEvent{account,
 enabled}` · `(whitelist_requirement_updated)` → `{required}`
@@ -388,7 +412,7 @@ per-investor records that no call touches don't archive (L-06).
 | `next_distribution_id() -> U64` | next id | |
 | `is_whitelisted(account) -> Bool` | | |
 | `require_whitelist() -> Bool` | | |
-| `version() -> U32` | `1` | |
+| `version() -> U32` | `3` | |
 
 ### Pausable / Ownable / Upgradeable
 
@@ -414,7 +438,8 @@ only the OZ `paused`/`unpaused` events are emitted now.
 | `payout_expired` | `expire_payout` | `(id, investor, amount)` |
 | `payout_claimed` | `claim_payout` | `(investor, amount)` |
 | `payout_marked_as_paid` | automatic / bank batches | `(investor, amount)` |
-| `payout_forfeited` | automatic batch, non-whitelisted | `{investor, amount}` |
+| `payout_skipped` | automatic batch, non-whitelisted | `{investor, amount}` |
+| `payout_forfeited` | `forfeit_payout` | `{investor, amount}` |
 | `payout_failed` | automatic batch, transfer failure | `{investor, amount}` |
 | `whitelist_updated` | add/remove whitelist | `WhitelistUpdatedEvent` |
 | `whitelist_requirement_updated` | `update_whitelist_requirement` | `{required}` |

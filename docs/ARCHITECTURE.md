@@ -92,7 +92,7 @@ buyer: buy ──► asset.transfer(buyer→treasury) + token.mint(crowdsale→b
 
 ```text
 owner: create_distribution[_with_mode]            → Setup
-       set_investor_balances | take_onchain_snapshot  (repeat, ≤200/call)
+       set_investor_balances | take_onchain_snapshot  (repeat, ≤30/call)
        fund_payout_token + set_total_distribution_amount
        advance_distribution_state(Compute)        → Compute
        compute_payout_amounts (Prop) — or set_manual_payout_amounts in Setup

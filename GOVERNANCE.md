@@ -27,7 +27,7 @@ Powers per contract — the complete privileged-function inventory:
 |---|---|
 | Token | `set_minter`, `set_cap`, `set_whitelist`, `set_whitelist_required`, `pause`, `unpause`, `transfer_ownership`, `renounce_ownership`, `upgrade` |
 | Crowdsale | `open_sale`, `support_asset`, `set_asset_rate`, `remove_asset_rate`, `set_asset_oracle`, `set_asset_manual`, `set_whitelist`, `set_whitelist_required`, `set_user_cap`, `update_treasury`, `emergency_reset_sale`, `pause`, `unpause`, ownership ops, `upgrade` |
-| Payout | `create_distribution*`, `advance_distribution_state`, `withdraw_unclaimed`, `set_investor_balance(s)`, `take_onchain_snapshot`, `fund_payout_token`, `set_total_distribution_amount`, `compute_payout_amounts`, `set_manual_payout_amounts`, `batch_distribute_automatic`, `batch_mark_payout_as_paid`, `add_to_whitelist`, `remove_from_whitelist`, `update_whitelist_requirement`, `pause`, `unpause`, ownership ops, `upgrade` |
+| Payout | `create_distribution*`, `advance_distribution_state`, `withdraw_unclaimed`, `set_investor_balance(s)`, `take_onchain_snapshot`, `fund_payout_token`, `set_total_distribution_amount`, `finalize_snapshot`, `compute_payout_amounts`, `set_manual_payout_amounts`, `batch_distribute_automatic`, `batch_mark_payout_as_paid`, `set_payout_deadline`, `expire_payout`, `forfeit_payout`, `add_to_whitelist`, `remove_from_whitelist`, `update_whitelist_requirement`, `pause`, `unpause`, ownership ops, `upgrade` |
 
 \* `set_test_mode`/`is_test_mode` were removed from production builds (T1
 remediation); the mainnet upgrade is tracked in `docs/governance-log.md`.

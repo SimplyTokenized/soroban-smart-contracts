@@ -44,6 +44,11 @@ fn fr01_past_deadline_rejected_and_monotonic() {
     c.advance_distribution_state(&id, &DistributionState::Compute);
     c.fund_payout_token(&admin, &id, &1000, &tok.address);
     c.compute_payout_amounts(&id, &60);
+    // FR-01 (follow-up): a deadline cannot be set during Compute — it could
+    // pass before investors are able to claim.
+    assert!(c
+        .try_set_payout_deadline(&id, &(1_000_000 + 30 * 86_400))
+        .is_err());
     c.advance_distribution_state(&id, &DistributionState::Payout);
     c.claim_payout(&a, &id); // a claims 500
 
@@ -61,6 +66,29 @@ fn fr01_past_deadline_rejected_and_monotonic() {
     assert!(c.try_expire_payout(&id, &b).is_err());
     c.claim_payout(&b, &id);
     assert_eq!(tok.balance(&b), 500);
+}
+
+/// FR-09 (fixed): a deadline too far in the future is rejected — the setter is
+/// monotonic-later, so a deadline entered in milliseconds could never be
+/// corrected. The upper bound is ~1 year from now.
+#[test]
+fn fr09_deadline_horizon_capped() {
+    let e = Env::default();
+    e.mock_all_auths();
+    e.ledger().set_timestamp(1_000_000);
+    let (_admin, _tok, c, _owner, _a, _b, id) = claim_pair(&e);
+
+    // Inside the horizon still works.
+    c.set_payout_deadline(&id, &(1_000_000 + 300 * 86_400));
+    // Beyond ~366 days is rejected — including the milliseconds typo.
+    assert!(c
+        .try_set_payout_deadline(&id, &(1_000_000 + 400 * 86_400))
+        .is_err());
+    assert!(c
+        .try_set_payout_deadline(&id, &((1_000_000 + 30 * 86_400) * 1_000))
+        .is_err());
+    // A valid extension inside the horizon is still accepted.
+    c.set_payout_deadline(&id, &(1_000_000 + 350 * 86_400));
 }
 
 /// FR-02 (fixed): SnapshotFinalized is cleared when investors are registered
@@ -197,6 +225,35 @@ fn fr05_missing_total_rejected_at_finalize() {
     c.claim_payout(&a, &id);
     c.advance_distribution_state(&id, &DistributionState::Done);
     assert_eq!(tok.balance(&a), 1000);
+}
+
+/// FR-05 (follow-up): the total can still be changed after finalize_snapshot —
+/// setting it to 0 afterwards is caught when moving to Compute, so the
+/// distribution can no longer be locked.
+#[test]
+fn fr05_total_zeroed_after_finalize_blocked_at_compute() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let (_admin, tok, c, _owner) = setup(&e);
+    let a = Address::generate(&e);
+    let id = c.create_distribution(&0, &tok.address);
+    c.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [a.clone()]),
+        &Vec::from_array(&e, [100i128]),
+        &Vec::from_array(&e, [PayoutMethod::Claim]),
+    );
+    c.set_total_distribution_amount(&id, &1000);
+    c.finalize_snapshot(&id, &100);
+
+    // The total is set to 0 after finalizing — the Compute gate re-checks.
+    c.set_total_distribution_amount(&id, &0);
+    assert!(c
+        .try_advance_distribution_state(&id, &DistributionState::Compute)
+        .is_err());
+    c.set_total_distribution_amount(&id, &500);
+    c.advance_distribution_state(&id, &DistributionState::Compute);
+    assert_eq!(c.get_distribution(&id).state, DistributionState::Compute);
 }
 
 /// FR-05 boundary: the empty-snapshot gate applies to Proportional only — a

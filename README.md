@@ -189,7 +189,7 @@ The crowdsale contract supports two pricing modes per asset:
 set_asset_oracle(
     usdc_address,
     reflector_address,  // e.g., CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63 (testnet)
-    Bytes::from_slice(b"USDC")
+    Asset::Stellar(usdc_address)  // SEP-40 asset descriptor; Asset::Other(symbol) for non-Stellar assets
 )
 
 // Check rate source
@@ -200,7 +200,7 @@ get_asset_oracle_config(asset)  // Returns (oracle_address, asset_code)
 ```
 
 **Available SEP-40 Oracle Addresses**:
-- **Testnet**: CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63 (Foreign Exchange)
+- **Testnet**: CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63 (External Currencies — USDC, EURC, BTC, … priced in USD)
 - **Mainnet**: CALI2BYU2JE6WVRUFYTS6MSBNEHGJ35P4AVCZYF3B6QOE3QKOB2PLE6M
 
 See [Reflector Network](https://reflector.network) for more oracle options.

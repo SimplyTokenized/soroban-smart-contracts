@@ -7,12 +7,16 @@
 //!   for Proportional, FR-05)
 //! - Setup->Compute needs SnapshotFinalized; Compute->Payout needs every amount computed (cursor at end)
 //!   and funding >= sum of Claim+Automatic amounts; Payout->Done needs every investor with amount > 0 resolved
+//! - Setup->Compute also re-checks snapshot > 0 and T > 0 for Proportional
+//!   (FR-05 follow-up: the total can be changed again after finalize)
 //! - compute: cursor over the indexed investor list (swap-with-last on removal), <= 60 per call,
 //!   amount = balance * T / total (full entitlement, H-02)
-//! - claim / automatic honour the whitelist when required (L-16): automatic
-//!   FORFEITS de-whitelisted investors (resolved, no transfer), never reverts
+//! - claim / automatic honour the whitelist when required: automatic SKIPS
+//!   non-whitelisted investors (restorable, FR-08); forfeiting is the separate
+//!   owner call forfeit_payout
 //! - bank marks resolve the investor but count PaidCount only for amount > 0 (FR-04)
-//! - deadline must leave >= 7 days and only moves later (FR-01)
+//! - deadline is Payout-only, must leave >= 7 days, <= ~1 year ahead, and only
+//!   moves later (FR-01 follow-up, FR-09)
 //! - expire_payout after the deadline resolves an unpaid investor without a transfer (M-02)
 extern crate std;
 use payout::{DistributionState as St, PayoutContract, PayoutContractClient, PayoutMethod as Pm};
@@ -59,7 +63,7 @@ fn method(r: &mut Rng) -> Pm { match r.below(8) { 0 => Pm::None, 1 | 2 | 3 => Pm
 
 #[derive(Default)]
 struct Stats { claims: usize, autos: usize, marks: usize, expires: usize, dones: usize, withdraws: usize, computes: usize,
-               finalizes: usize, fair_checked: usize, unfair: usize, wl_skips: usize, fr04: usize, fr04_runs: usize, fr05: usize }
+               finalizes: usize, fair_checked: usize, unfair: usize, wl_skips: usize, forfeits: usize, fr04: usize, fr04_runs: usize, fr05: usize }
 
 fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), std::string::String> {
     let mut r = Rng(seed | 1);
@@ -88,7 +92,7 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
         let op = if r.below(100) < 85 { match state {
             0 => [r.below(30), 30 + r.below(6), 36 + r.below(6), 42 + r.below(6), 48 + r.below(6)][r.below(5) as usize],
             1 => [30 + r.below(6), 48 + r.below(6), 54 + r.below(8), 54 + r.below(8)][r.below(4) as usize],
-            2 => if r.below(10) < 8 { 62 + r.below(40) } else { 48 + r.below(6) },
+            2 => if r.below(10) < 8 { 62 + r.below(42) } else { 48 + r.below(6) },
             _ => if r.below(2) == 0 { 102 + r.below(6) } else { r.below(108) } } } else { r.below(108) };
         let now = e.ledger().timestamp();
         let (desc, act, exp): (std::string::String, bool, bool);
@@ -127,8 +131,8 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
             act = c.try_fund_payout_token(&admin, &id, &amt, &ptok).is_ok();
             if act { d.f += amt; }
             desc = std::format!("d{di} fund {amt}");
-        } else if op < 42 { // set total distribution amount (Setup only)
-            let t: i128 = if r.below(6) == 0 { -5 } else { 1_000 + r.below(30_000) as i128 };
+        } else if op < 42 { // set total distribution amount (Setup only; 0 tests the FR-05 Compute re-check)
+            let t: i128 = match r.below(6) { 0 => -5, 1 => 0, _ => 1_000 + r.below(30_000) as i128 };
             exp = d.state == 0 && t >= 0; act = c.try_set_total_distribution_amount(&id, &t).is_ok(); if act { d.t = t; }
             desc = std::format!("d{di} set T={t}");
         } else if op < 48 { // finalize snapshot (FR-05: Proportional needs total > 0 and T > 0)
@@ -141,7 +145,7 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
             let ns = if r.below(10) < 7 { (d.state + 1).min(3) } else { r.below(4) as u8 };
             let computed = d.amounts_final;
             let contract_done_gate = d.contract_paid_count >= d.payable();
-            exp = match (d.state, ns) { (0, 1) => d.finalized, (1, 2) => computed && d.f >= d.onchain_required(), (2, 3) => d.intended_all_resolved(), _ => false };
+            exp = match (d.state, ns) { (0, 1) => d.finalized && d.total() > 0 && d.t > 0, (1, 2) => computed && d.f >= d.onchain_required(), (2, 3) => d.intended_all_resolved(), _ => false };
             act = c.try_advance_distribution_state(&id, &st(ns)).is_ok();
             if (d.state, ns) == (2, 3) && act && !exp && contract_done_gate { fr04_hit = true; }
             if act { d.state = ns; if ns == 3 { stats.dones += 1; } }
@@ -177,9 +181,10 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
             act = c.try_batch_distribute_automatic(&id, &a).is_ok();
             if act { for i in idx { let amt = *d.amounts.get(&i).unwrap_or(&0);
                 if d.bal.get(&i).map(|v| v.1) == Some(Pm::Automatic) && !d.paid.contains(&i) && amt > 0 {
-                    // v3 (L-16): de-whitelisted investors are FORFEITED —
-                    // resolved without a transfer, funds stay in the pool.
-                    if wl_on && !wl[i] { stats.wl_skips += 1; d.paid.insert(i); d.contract_paid_count += 1; continue; }
+                    // FR-08: non-whitelisted investors are SKIPPED, not
+                    // resolved — the payout stays restorable if re-whitelisted;
+                    // permanent resolution is the explicit forfeit_payout call.
+                    if wl_on && !wl[i] { stats.wl_skips += 1; continue; }
                     if d.f - d.claimed >= amt { d.paid.insert(i); d.contract_paid_count += 1; d.claimed += amt; received[i] += amt; stats.autos += 1; } } } }
             desc = std::format!("d{di} automatic x{n}");
         } else if op < 94 { // bank mark (FR-04: resolves the investor but counts PaidCount only for amount > 0)
@@ -191,9 +196,9 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
                 if *d.amounts.get(&i).unwrap_or(&0) > 0 { d.contract_paid_count += 1; }
                 stats.marks += 1; } } }
             desc = std::format!("d{di} bank mark x{n}");
-        } else if op < 98 { // deadline (FR-01: >= now + 7 days and only moves later)
-            let dl = now + match r.below(4) { 0 => r.below(3) * 1_000, _ => 604_800 + r.below(200_000) };
-            exp = (d.state == 1 || d.state == 2) && dl >= now + 604_800 && d.deadline.map_or(true, |o| dl > o);
+        } else if op < 98 { // deadline (Payout-only; >= now + 7 days, <= now + 366 days, only moves later — FR-01/FR-09)
+            let dl = now + match r.below(4) { 0 => r.below(3) * 1_000, _ => 604_800 + r.below(33_000_000) };
+            exp = d.state == 2 && dl >= now + 604_800 && dl <= now + 31_622_400 && d.deadline.map_or(true, |o| dl > o);
             act = c.try_set_payout_deadline(&id, &dl).is_ok();
             if act { d.deadline = Some(dl); }
             desc = std::format!("d{di} deadline {dl}");
@@ -207,6 +212,13 @@ fn run(seed: u64, steps: usize, wl_on: bool, stats: &mut Stats) -> Result<(), st
             act = c.try_expire_payout(&id, &inv[i]).is_ok();
             if act { d.paid.insert(i); d.contract_paid_count += 1; stats.expires += 1; }
             desc = std::format!("d{di} expire {i} amt={amt}");
+        } else if op < 104 { // forfeit (FR-08: owner resolves a named investor, no transfer)
+            let i = r.below(N as u64) as usize;
+            let amt = *d.amounts.get(&i).unwrap_or(&0);
+            exp = d.state == 2 && amt > 0 && !d.paid.contains(&i);
+            act = c.try_forfeit_payout(&id, &inv[i]).is_ok();
+            if act { d.paid.insert(i); d.contract_paid_count += 1; stats.forfeits += 1; }
+            desc = std::format!("d{di} forfeit {i} amt={amt}");
         } else { // withdraw unclaimed
             exp = d.state == 3 && pool > 0;
             act = c.try_withdraw_unclaimed(&id).is_ok();
@@ -255,8 +267,8 @@ fn payout_invariants_v2() {
     for wl_on in [false, true] {
         let mut st = Stats::default(); let mut fails = SVec::new();
         for s in 1..=seeds { if let Err(m) = run(s.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (wl_on as u64), 150, wl_on, &mut st) { fails.push(m); } }
-        println!("payout v3 (whitelist {}): {seeds} runs x 150 steps; finalizes={} computes={} claims={} automatic={} wl-forfeits={} bank marks={} expires={} Done={} withdrawals={}; {} failures",
-            if wl_on { "on" } else { "off" }, st.finalizes, st.computes, st.claims, st.autos, st.wl_skips, st.marks, st.expires, st.dones, st.withdraws, fails.len());
+        println!("payout v3 (whitelist {}): {seeds} runs x 150 steps; finalizes={} computes={} claims={} automatic={} wl-skips={} forfeits={} bank marks={} expires={} Done={} withdrawals={}; {} failures",
+            if wl_on { "on" } else { "off" }, st.finalizes, st.computes, st.claims, st.autos, st.wl_skips, st.forfeits, st.marks, st.expires, st.dones, st.withdraws, fails.len());
         println!("  H-02 full-entitlement check: {} amounts checked, {} wrong", st.fair_checked, st.unfair);
         println!("  FR-04 (Done reached with an unpaid investor via zero-amount Bank mark): {} times in {} runs", st.fr04, st.fr04_runs);
         println!("  FR-05 (Compute->Payout impossible: total 0 or T 0, no exit): {} attempts", st.fr05);

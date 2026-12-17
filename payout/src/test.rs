@@ -2220,12 +2220,12 @@ fn audit_h03_compute_paginates_all_investors() {
     assert_eq!(client.get_payout_amount(&id, &first), 10);
 }
 
-/// L-16/M-02: batch_distribute_automatic forfeits non-whitelisted investors —
-/// no transfer happens, the payout is marked resolved so the distribution can
-/// still reach Done, and the amount stays in the pool for the owner (claim
-/// path always enforced the whitelist).
+/// L-16/FR-08: batch_distribute_automatic SKIPS non-whitelisted investors —
+/// the payout stays restorable (re-whitelisting makes it payable again, and
+/// this also protects investors never added to the whitelist). Permanent
+/// resolution without a transfer is the explicit owner call forfeit_payout.
 #[test]
-fn audit_l16_automatic_forfeits_non_whitelisted() {
+fn audit_l16_automatic_skips_then_owner_forfeits() {
     let e = Env::default();
     e.mock_all_auths();
     let admin = Address::generate(&e);
@@ -2246,14 +2246,74 @@ fn audit_l16_automatic_forfeits_non_whitelisted() {
     client.compute_payout_amounts(&id, &60);
     client.advance_distribution_state(&id, &DistributionState::Payout);
 
-    // The call succeeds but nothing is transferred to x — the entitlement is
-    // forfeited: marked resolved (has_been_paid) and the amount stays in the
-    // pool, so the distribution can still reach Done without waiting.
+    // The batch skips x: nothing is transferred and nothing is resolved, so
+    // Done stays blocked — forfeiture is a deliberate owner decision.
     client.batch_distribute_automatic(&id, &Vec::from_array(&e, [x.clone()]));
     assert_eq!(token.balance(&x), 0);
+    assert!(!client.has_been_paid(&id, &x));
+    assert!(client
+        .try_advance_distribution_state(&id, &DistributionState::Done)
+        .is_err());
+
+    // Re-whitelisting restores the payout (the skip is not a forfeit).
+    client.add_to_whitelist(&x);
+    client.batch_distribute_automatic(&id, &Vec::from_array(&e, [x.clone()]));
+    assert_eq!(token.balance(&x), 1000);
     assert!(client.has_been_paid(&id, &x));
     client.advance_distribution_state(&id, &DistributionState::Done);
     assert_eq!(client.get_distribution(&id).state, DistributionState::Done);
+}
+
+/// FR-08: forfeit_payout resolves one named investor without a transfer —
+/// irreversible, owner-only, Payout state only.
+#[test]
+fn audit_fr08_forfeit_payout_resolves_named_investor() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let admin = Address::generate(&e);
+    let token = create_token_contract(&e, &admin);
+    let sac = token::StellarAssetClient::new(&e, &token.address);
+    let owner = Address::generate(&e);
+    let cid = e.register(crate::PayoutContract, (&owner, &token.address, &Some(true)));
+    let client = PayoutContractClient::new(&e, &cid);
+    sac.mint(&admin, &1000);
+
+    let x = Address::generate(&e); // removed from / never on the whitelist
+    let y = Address::generate(&e);
+    client.add_to_whitelist(&y);
+    let id = client.create_distribution(&0, &token.address);
+    client.set_investor_balances(
+        &id,
+        &Vec::from_array(&e, [x.clone(), y.clone()]),
+        &Vec::from_array(&e, [1i128, 1i128]),
+        &Vec::from_array(&e, [PayoutMethod::Automatic, PayoutMethod::Automatic]),
+    );
+    client.set_total_distribution_amount(&id, &1000);
+    client.finalize_snapshot(&id, &2);
+    client.advance_distribution_state(&id, &DistributionState::Compute);
+    client.fund_payout_token(&admin, &id, &1000, &token.address);
+    client.compute_payout_amounts(&id, &60);
+
+    // Forfeit is Payout-state only.
+    assert!(client.try_forfeit_payout(&id, &x).is_err());
+    client.advance_distribution_state(&id, &DistributionState::Payout);
+
+    client.batch_distribute_automatic(&id, &Vec::from_array(&e, [x.clone(), y.clone()]));
+    assert_eq!(token.balance(&y), 500); // whitelisted investor paid
+    assert_eq!(token.balance(&x), 0); // x skipped, still unresolved
+    assert!(!client.has_been_paid(&id, &x));
+
+    // Explicit forfeit resolves x; funds stay in the pool for the owner.
+    client.forfeit_payout(&id, &x);
+    assert_eq!(token.balance(&x), 0);
+    assert!(client.has_been_paid(&id, &x));
+    assert!(client.try_forfeit_payout(&id, &x).is_err()); // already resolved
+    assert!(client
+        .try_forfeit_payout(&id, &Address::generate(&e))
+        .is_err()); // nothing to forfeit
+
+    client.advance_distribution_state(&id, &DistributionState::Done);
+    assert_eq!(client.withdraw_unclaimed(&id), 500); // x's share returns to owner
 }
 
 /// M-02: one failing recipient (e.g. frozen by the issuer) no longer reverts
